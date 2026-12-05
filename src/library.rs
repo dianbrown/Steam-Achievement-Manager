@@ -1,10 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
-    os::windows::process::CommandExt,
+    env,
+    ffi::OsString,
+    fs,
+    os::windows::ffi::OsStringExt,
     path::{Path, PathBuf},
-    process::Command,
 };
+
+#[path = "library/owned.rs"]
+mod owned;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
@@ -12,35 +16,60 @@ pub struct Game {
     pub name: String,
 }
 
-fn registry_path() -> Option<PathBuf> {
-    let output = Command::new(
-        env::var_os("SystemRoot")
-            .map(PathBuf::from)?
-            .join("System32/reg.exe"),
-    )
-    .args([
-        "query",
-        r"HKCU\Software\Valve\Steam",
-        "/v",
-        "SteamPath",
-        "/z",
-    ])
-    .creation_flags(0x08000000)
-    .output()
-    .ok()?;
-    if !output.status.success() {
-        return None;
+fn registry_value(subkey: &str, value: &str, kind: u32, data: &mut [u16]) -> bool {
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut u16,
+            size: *mut u32,
+        ) -> i32;
     }
-    let path = String::from_utf8(output.stdout).ok()?;
-    let (_, path) = path.split_once("(1)")?;
-    Some(PathBuf::from(path.trim()))
+    const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
+    let subkey: Vec<_> = subkey.encode_utf16().chain(Some(0)).collect();
+    let value: Vec<_> = value.encode_utf16().chain(Some(0)).collect();
+    let mut size = std::mem::size_of_val(data) as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            kind,
+            std::ptr::null_mut(),
+            data.as_mut_ptr(),
+            &mut size,
+        ) == 0
+    }
 }
 
-fn steam_root() -> Result<PathBuf, String> {
+fn has_active_user() -> bool {
+    let mut user = [0u16; 2];
+    registry_value(
+        r"Software\Valve\Steam\ActiveProcess",
+        "ActiveUser",
+        0x10,
+        &mut user,
+    ) && user != [0, 0]
+}
+
+fn registry_path() -> Option<PathBuf> {
+    let mut data = vec![0u16; 32768];
+    if !registry_value(r"Software\Valve\Steam", "SteamPath", 2, &mut data) {
+        return None;
+    }
+    let end = data.iter().position(|v| *v == 0)?;
+    Some(PathBuf::from(OsString::from_wide(&data[..end])))
+}
+
+fn steam_root(registered: Option<&Path>) -> Result<PathBuf, String> {
     let default = env::var_os("ProgramFiles(x86)").map(|dir| PathBuf::from(dir).join("Steam"));
     [
         env::var_os("SAM_STEAM_DIR").map(PathBuf::from),
-        registry_path(),
+        registered.map(Path::to_owned),
         default,
     ]
     .into_iter()
@@ -117,7 +146,9 @@ fn read_game(path: &Path) -> Option<Game> {
 pub fn discover() -> Result<Vec<Game>, String> {
     let mut games = BTreeMap::new();
     let mut readable = false;
-    for path in library_folders(&steam_root()?) {
+    let registered = registry_path();
+    let root = steam_root(registered.as_deref())?;
+    for path in library_folders(&root) {
         let Ok(entries) = fs::read_dir(path) else {
             continue;
         };
@@ -128,7 +159,10 @@ pub fn discover() -> Result<Vec<Game>, String> {
             }
         }
     }
-    if !readable {
+    if registered.as_ref() == Some(&root) && has_active_user() {
+        owned::extend(&root, &mut games);
+    }
+    if !readable && games.is_empty() {
         return Err("Steam's library folders could not be read.".into());
     }
     let mut games: Vec<_> = games.into_values().collect();
