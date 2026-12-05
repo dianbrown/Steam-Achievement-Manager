@@ -44,7 +44,6 @@ pub trait UserStats {
     fn set_achievement(&mut self, id: &str, unlocked: bool) -> bool;
     fn set_stat(&mut self, id: &str, value: StatValue) -> bool;
     fn store_stats(&mut self) -> bool;
-    fn reset_all_stats(&mut self, achievements_too: bool) -> bool;
 }
 
 #[derive(Debug, Clone, Default)]
@@ -98,24 +97,6 @@ impl UserStats for MemoryStats {
     fn store_stats(&mut self) -> bool {
         self.stores += 1;
         !self.reject_store
-    }
-
-    fn reset_all_stats(&mut self, achievements_too: bool) -> bool {
-        for value in self.stats.values_mut() {
-            *value = match value {
-                StatValue::Int(_) => StatValue::Int(0),
-                StatValue::Float(_) => StatValue::Float(0.0),
-            };
-        }
-        if achievements_too {
-            for state in self.achievements.values_mut() {
-                *state = AchievementState {
-                    unlocked: false,
-                    unlock_time: 0,
-                };
-            }
-        }
-        true
     }
 }
 

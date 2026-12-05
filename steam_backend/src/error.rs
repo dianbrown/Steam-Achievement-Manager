@@ -23,13 +23,16 @@ pub enum Error {
     ConnectUser,
     #[error("Steam reports app {actual} but {expected} was requested")]
     AppIdMismatch { expected: AppId, actual: AppId },
-    #[error("this session is for app {0}, which has no stats to load")]
-    NoApp(AppId),
+    #[error("this Steam session was opened without an app id")]
+    NoApp,
     #[error("RequestUserStats was rejected by Steam")]
     RequestStats,
     #[error("timed out waiting for Steam")]
     Timeout,
-    #[error("Steam returned result {0} while {1}")]
+    #[error(
+        "Steam returned result {0} while {1}{hint}",
+        hint = if *.0 == 2 { "; this usually means the game is not owned" } else { "" }
+    )]
     Steam(i32, &'static str),
     #[error("failed to read stats schema {path}: {source}")]
     SchemaRead {
