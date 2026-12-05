@@ -1,0 +1,12 @@
+/target/
+/dist/
+**/*.rs.bk
+*.pdb
+*.exe
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.audit/
