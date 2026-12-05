@@ -21,6 +21,15 @@ impl Metrics {
             tile: size(px(tile_width), px((tile_width * 0.6).round())),
         }
     }
+
+    fn tiles_on_screen(self, height: Pixels) -> usize {
+        let rows = (f32::from(height) / f32::from(self.tile.height + px(GAP))).ceil() as usize + 1;
+        self.columns * rows
+    }
+}
+
+pub(crate) fn tiles_on_screen(viewport: Size<Pixels>) -> usize {
+    Metrics::for_width(f32::from(viewport.width)).tiles_on_screen(viewport.height)
 }
 
 fn caption(name: SharedString, always: bool) -> Div {
@@ -102,11 +111,8 @@ impl Manager {
         }
         let metrics = Metrics::for_width(f32::from(window.viewport_size().width));
         self.columns = metrics.columns;
-        let rows_on_screen = (f32::from(window.viewport_size().height)
-            / f32::from(metrics.tile.height + px(GAP)))
-        .ceil() as usize
-            + 1;
-        self.covers.fit_screen(metrics.columns * rows_on_screen);
+        self.covers
+            .fit_screen(metrics.tiles_on_screen(window.viewport_size().height));
         let rows = self.visible.len().div_ceil(metrics.columns);
         container.child(
             uniform_list(

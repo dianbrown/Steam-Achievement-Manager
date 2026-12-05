@@ -10,6 +10,7 @@ use std::{
     io::Cursor,
     path::{Path, PathBuf},
     sync::Arc,
+    thread,
 };
 
 pub const TILE: (u32, u32) = (640, 384);
@@ -100,9 +101,13 @@ impl Covers {
         self.root.clone()
     }
 
-    pub fn reset(&mut self, root: Option<PathBuf>) -> Vec<Arc<RenderImage>> {
+    pub fn reset(
+        &mut self,
+        root: Option<PathBuf>,
+        ready: Vec<(u32, Cover)>,
+    ) -> Vec<Arc<RenderImage>> {
         self.offline = false;
-        let stale = if self.root == root {
+        let mut stale = if self.root == root {
             self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
             vec![]
         } else {
@@ -116,6 +121,14 @@ impl Covers {
                 .collect()
         };
         self.root = root;
+        for (id, cover) in ready {
+            if matches!(self.slots.get(&id), Some(Slot::Ready(_))) {
+                stale.push(cover.image);
+            } else {
+                self.slots.insert(id, Slot::Ready(cover));
+                self.recent.push_back(id);
+            }
+        }
         stale
     }
 
@@ -327,6 +340,28 @@ pub fn load(root: Option<&Path>, app: u32, source: Source) -> Outcome {
         },
     };
     compose(&art).map_or(Outcome::Missing, Outcome::Ready)
+}
+
+pub fn preload(root: &Path, apps: &[u32]) -> Vec<(u32, Cover)> {
+    let lane = apps.len().div_ceil(JOB_LIMITS[Source::Local.lane()]).max(1);
+    thread::scope(|scope| {
+        apps.chunks(lane)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|&app| match load(Some(root), app, Source::Local) {
+                            Outcome::Ready(cover) => Some((app, cover)),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .flat_map(|job| job.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 pub fn hero(root: &Path, app: u32) -> Option<Hero> {
@@ -608,17 +643,50 @@ mod tests {
     }
 
     #[test]
+    fn preloaded_covers_show_at_once_without_replacing_shown_ones() {
+        let mut covers = Covers::default();
+        covers.reset(Some(PathBuf::from("steam")), vec![]);
+        covers.view(1);
+        covers.start(|_| true);
+        covers.finish(1, Source::Local, Outcome::Ready(cover()));
+        let stale = covers.reset(
+            Some(PathBuf::from("steam")),
+            vec![(2, cover()), (3, cover())],
+        );
+        assert!(stale.is_empty());
+        assert!(matches!(covers.view(1), View::Ready(_)));
+        assert!(matches!(covers.view(2), View::Ready(_)));
+        assert!(covers.start(|_| true).is_empty());
+        covers.view(4);
+        let stale = covers.reset(
+            Some(PathBuf::from("steam")),
+            vec![(2, cover()), (4, cover())],
+        );
+        assert_eq!(stale.len(), 1);
+        assert!(matches!(covers.view(4), View::Ready(_)));
+        assert!(covers.start(|_| true).is_empty());
+    }
+
+    #[test]
     fn reset_keeps_covers_for_the_same_root_and_retries_missing_art() {
         let mut covers = Covers::default();
-        assert!(covers.reset(Some(PathBuf::from("steam"))).is_empty());
+        assert!(
+            covers
+                .reset(Some(PathBuf::from("steam")), vec![])
+                .is_empty()
+        );
         covers.view(1);
         covers.view(2);
         covers.start(|_| true);
         covers.finish(2, Source::Local, Outcome::Ready(cover()));
         covers.finish(1, Source::Local, Outcome::Offline);
-        assert!(covers.reset(Some(PathBuf::from("steam"))).is_empty());
+        assert!(
+            covers
+                .reset(Some(PathBuf::from("steam")), vec![])
+                .is_empty()
+        );
         assert!(matches!(covers.view(2), View::Ready(_)));
         assert!(matches!(covers.view(1), View::Pending));
-        assert_eq!(covers.reset(Some(PathBuf::from("other"))).len(), 1);
+        assert_eq!(covers.reset(Some(PathBuf::from("other")), vec![]).len(), 1);
     }
 }

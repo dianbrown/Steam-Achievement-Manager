@@ -11,13 +11,15 @@ mod view;
 
 use backdrop::Backdrop;
 use backend::{Change, Entry, Value};
-use covers::{Covers, Hero};
+use covers::{Cover, Covers, Hero};
 use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
+    path::PathBuf,
+    thread::{self, JoinHandle},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -120,6 +122,31 @@ impl Activity {
     }
 }
 
+struct Discovery {
+    games: Result<Vec<Game>, String>,
+    root: Option<PathBuf>,
+    covers: Vec<(u32, Cover)>,
+}
+
+impl Discovery {
+    fn run(first_screen: usize) -> Self {
+        let games = library::discover();
+        let root = library::steam_dir();
+        let covers = match (&games, &root) {
+            (Ok(games), Some(root)) => {
+                let apps: Vec<u32> = games.iter().take(first_screen).map(|g| g.id).collect();
+                covers::preload(root, &apps)
+            }
+            _ => vec![],
+        };
+        Self {
+            games,
+            root,
+            covers,
+        }
+    }
+}
+
 struct Manager {
     games: Vec<Game>,
     editor: Option<Editor>,
@@ -145,7 +172,7 @@ struct Manager {
 }
 
 impl Manager {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(startup: JoinHandle<Discovery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             let mut field = TextInput::new("Search", "Search by name or App ID", cx);
             field.leading = Some("\u{e721}");
@@ -219,7 +246,7 @@ impl Manager {
             grid_scroll: UniformListScrollHandle::new(),
             list_scroll: UniformListScrollHandle::new(),
         };
-        manager.refresh(cx);
+        manager.discover(move || startup.join().expect("startup discovery"), cx);
         manager
     }
 
@@ -321,17 +348,29 @@ impl Manager {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.discover(|| Discovery::run(0), cx);
+    }
+
+    fn discover(
+        &mut self,
+        run: impl FnOnce() -> Discovery + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
         self.busy = Some(Activity::Discover);
         self.message.clear();
-        let task = cx.background_spawn(async { (library::discover(), library::steam_dir()) });
+        let task = cx.background_spawn(async move { run() });
         cx.spawn(async move |this, cx| {
-            let (result, root) = task.await;
+            let Discovery {
+                games: result,
+                root,
+                covers,
+            } = task.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
-                for image in this.covers.reset(root) {
+                for image in this.covers.reset(root, covers) {
                     cx.drop_image(image, None);
                 }
                 match result {
@@ -588,7 +627,10 @@ fn main() {
         backend::worker(app);
         return;
     }
-    gpui_platform::application().run(|cx| {
+    let window_size = size(px(1040.), px(730.));
+    let first_screen = view::tiles_on_screen(window_size);
+    let startup = thread::spawn(move || Discovery::run(first_screen));
+    gpui_platform::application().run(move |cx| {
         input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -596,7 +638,7 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(1040.), px(730.)), cx);
+        let bounds = Bounds::centered(None, window_size, cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -608,7 +650,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Manager::new(window, cx)),
+            |window, cx| cx.new(|cx| Manager::new(startup, window, cx)),
         )
         .expect("Open SAM window");
         cx.activate(true);

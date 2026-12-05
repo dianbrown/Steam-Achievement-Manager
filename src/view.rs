@@ -7,6 +7,8 @@ use crate::theme::{
 mod editor;
 mod grid;
 
+pub(crate) use grid::tiles_on_screen;
+
 const BAR_HEIGHT: f32 = 52.;
 
 fn window_controls(window: &Window) -> impl Iterator<Item = Stateful<Div>> {
