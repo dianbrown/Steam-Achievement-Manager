@@ -1,9 +1,10 @@
+use crate::theme::{INK, glyph, ink, white};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     Role, ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window,
-    actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    actions, div, fill, point, prelude::*, px, relative, size,
 };
 use std::ops::Range;
 
@@ -51,6 +52,7 @@ pub struct TextInput {
     label: SharedString,
     content: SharedString,
     pub(crate) placeholder: SharedString,
+    pub(crate) leading: Option<&'static str>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -72,6 +74,7 @@ impl TextInput {
             label: label.into(),
             content: SharedString::default(),
             placeholder: placeholder.into(),
+            leading: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -341,8 +344,9 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let new_text = printable(new_text);
         self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+            (self.content[0..range.start].to_owned() + &new_text + &self.content[range.end..])
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
@@ -362,8 +366,9 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        let new_text = printable(new_text);
         self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+            (self.content[0..range.start].to_owned() + &new_text + &self.content[range.end..])
                 .into();
         self.marked_range =
             (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
@@ -467,7 +472,7 @@ impl Element for TextElement {
         let cursor = input.cursor_offset();
         let style = window.text_style();
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), gpui::hsla(0., 0., 0.6, 0.6))
+            (input.placeholder.clone(), ink(0x80).into())
         } else {
             (content, style.color)
         };
@@ -518,7 +523,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    rgb(0xa9d8bd),
+                    gpui::rgb(INK),
                 )),
             )
         } else {
@@ -534,7 +539,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    rgba(0xa9d8bd55),
+                    ink(0x2e),
                 )),
                 None,
             )
@@ -617,26 +622,51 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .flex()
+            .items_center()
+            .gap_2()
             .flex_1()
             .min_w(px(120.))
-            .h(gpui::rems(2.25))
-            .px_2()
-            .py_1()
-            .rounded(px(6.))
+            .h(px(36.))
+            .px_3()
+            .rounded(px(10.))
             .border_1()
-            .border_color(if focused {
-                rgba(0xa9d8bdcc)
-            } else {
-                rgba(0xffffff1f)
-            })
-            .bg(rgba(0x0000003d))
+            .text_size(px(14.))
+            .text_color(gpui::rgb(INK))
+            .border_color(if focused { ink(0x8c) } else { white(0xe6) })
+            .bg(white(if focused { 0xf7 } else { 0xb3 }))
             .overflow_hidden()
-            .child(TextElement { input: cx.entity() })
+            .children(
+                self.leading
+                    .map(|code| glyph(code).text_size(px(13.)).text_color(ink(0x99))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(TextElement { input: cx.entity() }),
+            )
     }
+}
+
+fn printable(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_control()).collect()
 }
 
 impl Focusable for TextInput {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::printable;
+
+    #[test]
+    fn single_line_fields_drop_tabs_and_line_breaks() {
+        assert_eq!(printable("ab\tc\r\nd"), "abcd");
+        assert_eq!(printable("Caf\u{e9} 12"), "Caf\u{e9} 12");
     }
 }

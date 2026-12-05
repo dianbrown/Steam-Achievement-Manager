@@ -1,15 +1,24 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod backdrop;
 mod backend;
+mod covers;
+mod fetch;
 mod input;
 mod library;
+mod theme;
 mod view;
 
+use backdrop::Backdrop;
 use backend::{Change, Entry, Value};
+use covers::{Covers, Hero};
 use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -77,6 +86,23 @@ enum Dialog {
     Close(Option<usize>),
 }
 
+enum Artwork {
+    Loading,
+    Shown(Hero),
+    Absent,
+}
+
+impl Artwork {
+    fn release(&mut self, window: Option<&mut Window>, cx: &mut App) {
+        if let Self::Shown(hero) = std::mem::replace(self, Self::Absent) {
+            let mut window = window;
+            for image in hero.images() {
+                cx.drop_image(image, window.as_deref_mut());
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Activity {
     Discover,
@@ -104,15 +130,29 @@ struct Manager {
     busy: Option<Activity>,
     message: String,
     load_failed: bool,
-    banner: Arc<Image>,
     visible: Vec<usize>,
     search_term: String,
+    backdrop: Backdrop,
+    covers: Covers,
+    artwork: Artwork,
+    list_focus: FocusHandle,
+    dialog_focus: FocusHandle,
+    cursor: usize,
+    columns: usize,
+    shown_rows: Range<usize>,
+    grid_scroll: UniformListScrollHandle,
+    list_scroll: UniformListScrollHandle,
 }
 
 impl Manager {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("Search", "Search by name or App ID", cx));
+        let search = cx.new(|cx| {
+            let mut field = TextInput::new("Search", "Search by name or App ID", cx);
+            field.leading = Some("\u{e721}");
+            field
+        });
         let stat = cx.new(|cx| TextInput::new("Statistic value", "Value", cx));
+        window.focus(&search.focus_handle(cx), cx);
         cx.observe(&search, |this, field, cx| {
             let term = field.read(cx).text().trim().to_lowercase();
             if term != this.search_term {
@@ -121,12 +161,19 @@ impl Manager {
             }
         })
         .detach();
-        cx.subscribe(&search, |this, _, _: &Submitted, cx| this.open_search(cx))
-            .detach();
-        cx.subscribe(&stat, |this, _, _: &Submitted, cx| this.apply_stat(cx))
-            .detach();
+        cx.subscribe_in(&search, window, |this, _, _: &Submitted, window, cx| {
+            this.open_search(cx);
+            if this.editor.is_some() {
+                window.focus(&this.list_focus, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&stat, window, |this, _, _: &Submitted, window, cx| {
+            this.apply_stat(window, cx)
+        })
+        .detach();
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| {
                 if this.busy == Some(Activity::Save) {
                     return false;
@@ -140,6 +187,7 @@ impl Manager {
                         _ => None,
                     };
                     this.dialog = Some(Dialog::Close(editing));
+                    window.focus(&this.dialog_focus, cx);
                     cx.notify();
                     false
                 } else {
@@ -158,12 +206,18 @@ impl Manager {
             busy: None,
             message: String::new(),
             load_failed: false,
-            banner: Arc::new(Image::from_bytes(
-                ImageFormat::Jpeg,
-                include_bytes!("../assets/contours.jpg").to_vec(),
-            )),
             visible: vec![],
             search_term: String::new(),
+            backdrop: Backdrop::new(),
+            covers: Covers::default(),
+            artwork: Artwork::Absent,
+            list_focus: cx.focus_handle().tab_stop(true),
+            dialog_focus: cx.focus_handle(),
+            cursor: 0,
+            columns: 1,
+            shown_rows: 0..0,
+            grid_scroll: UniformListScrollHandle::new(),
+            list_scroll: UniformListScrollHandle::new(),
         };
         manager.refresh(cx);
         manager
@@ -214,7 +268,56 @@ impl Manager {
                 .map(|(i, _)| i)
                 .collect(),
         };
+        self.cursor = 0;
+        self.grid_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    fn select(&mut self, cursor: usize, cx: &mut Context<Self>) {
+        let Some(last) = self.visible.len().checked_sub(1) else {
+            return;
+        };
+        self.cursor = cursor.min(last);
+        if self.editor.is_some() {
+            self.list_scroll
+                .scroll_to_item(self.cursor, ScrollStrategy::Nearest);
+        } else {
+            self.grid_scroll
+                .scroll_to_item(self.cursor / self.columns.max(1), ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn pump_covers(&mut self, cx: &mut Context<Self>) {
+        let wanted: HashSet<u32> = if self.editor.is_none() {
+            let columns = self.columns.max(1);
+            let end = (self.shown_rows.end * columns).min(self.visible.len());
+            let start = (self.shown_rows.start * columns).min(end);
+            self.visible[start..end]
+                .iter()
+                .map(|&index| self.games[index].id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        for (id, source) in self.covers.start(|id| wanted.contains(&id)) {
+            let root = self.covers.root();
+            let task =
+                cx.background_spawn(async move { covers::load(root.as_deref(), id, source) });
+            cx.spawn(async move |this, cx| {
+                let outcome = task.await;
+                this.update(cx, |this, cx| {
+                    for image in this.covers.finish(id, source, outcome) {
+                        cx.drop_image(image, None);
+                    }
+                    this.pump_covers(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -229,7 +332,12 @@ impl Manager {
             this.update(cx, |this, cx| {
                 this.busy = None;
                 match result {
-                    Ok(games) => this.games = games,
+                    Ok(library) => {
+                        for image in this.covers.reset(library.root) {
+                            cx.drop_image(image, None);
+                        }
+                        this.games = library.games;
+                    }
                     Err(msg) => this.message = msg,
                 }
                 this.filter(cx);
@@ -267,6 +375,13 @@ impl Manager {
             return;
         }
         let id = game.id;
+        if self
+            .editor
+            .as_ref()
+            .is_none_or(|editor| editor.game.id != id)
+        {
+            self.load_artwork(id, cx);
+        }
         self.editor = Some(Editor {
             game,
             account: None,
@@ -302,12 +417,75 @@ impl Manager {
         .detach();
     }
 
-    fn library(&mut self, cx: &mut Context<Self>) {
-        self.editor = None;
+    fn load_artwork(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.artwork.release(None, cx);
+        self.artwork = Artwork::Loading;
+        let root = self.covers.root();
+        let hero =
+            cx.background_spawn(async move { root.and_then(|root| covers::hero(&root, id)) });
+        cx.spawn(async move |this, cx| {
+            let hero = hero.await;
+            this.update(cx, |this, cx| {
+                if this
+                    .editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.game.id == id)
+                    && matches!(this.artwork, Artwork::Loading)
+                {
+                    this.artwork = hero.map_or(Artwork::Absent, Artwork::Shown);
+                    cx.notify();
+                } else if let Some(hero) = hero {
+                    for image in hero.images() {
+                        cx.drop_image(image, None);
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.editor.take().map(|editor| editor.game.id);
+        self.artwork.release(Some(window), cx);
         self.dialog = None;
         self.message.clear();
         self.load_failed = false;
         self.clear_search(cx);
+        if let Some(position) = opened.and_then(|id| {
+            self.visible
+                .iter()
+                .position(|&index| self.games[index].id == id)
+        }) {
+            self.select(position, cx);
+        }
+        window.focus(&self.list_focus, cx);
+    }
+
+    fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        if self.dirty() {
+            self.dialog = Some(Dialog::Leave);
+            window.focus(&self.dialog_focus, cx);
+            cx.notify();
+        } else {
+            self.library(window, cx);
+        }
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = match self.dialog {
+            Some(Dialog::Close(Some(index))) => Some(Dialog::Stat(index)),
+            _ => None,
+        };
+        if matches!(self.dialog, Some(Dialog::Stat(_))) {
+            window.focus(&self.stat.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.list_focus, cx);
+        }
+        cx.notify();
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,6 +494,7 @@ impl Manager {
         }
         let Some(e) = &mut self.editor else {
             self.open(self.games[index].clone(), cx);
+            window.focus(&self.list_focus, cx);
             return;
         };
         if e.entries[index].protected {
@@ -337,7 +516,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn apply_stat(&mut self, cx: &mut Context<Self>) {
+    fn apply_stat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(e), Some(Dialog::Stat(i))) = (&mut self.editor, self.dialog) else {
             return;
         };
@@ -346,6 +525,7 @@ impl Manager {
                 e.stage(i, value);
                 self.dialog = None;
                 self.validation = None;
+                window.focus(&self.list_focus, cx);
             }
             Err(msg) => self.validation = Some(msg.into()),
         }

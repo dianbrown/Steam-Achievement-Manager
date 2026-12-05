@@ -3702,6 +3702,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "image",
  "sam-steam",
  "serde",
  "serde_json",
