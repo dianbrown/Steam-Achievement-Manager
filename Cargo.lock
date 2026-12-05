@@ -3702,6 +3702,17 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "sam-steam",
+ "serde",
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
+name = "sam-steam"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

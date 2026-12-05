@@ -23,6 +23,8 @@ pub enum Error {
     ConnectUser,
     #[error("Steam reports app {actual} but {expected} was requested")]
     AppIdMismatch { expected: AppId, actual: AppId },
+    #[error("launch a Steam worker with SteamAppId={0} before connecting")]
+    MissingAppContext(AppId),
     #[error("this Steam session was opened without an app id")]
     NoApp,
     #[error("RequestUserStats was rejected by Steam")]

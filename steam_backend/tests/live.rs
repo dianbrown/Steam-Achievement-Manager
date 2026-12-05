@@ -84,9 +84,9 @@ fn picker_session_reads_account_without_writes() {
 }
 
 #[test]
-#[ignore = "opens a game session for SAM_LIVE_APP; Steam shows the account as in-game"]
+#[ignore = "opens a game session for SteamAppId; Steam shows the account as in-game"]
 fn game_session_reads_stats_without_writes() {
-    let Some(app) = std::env::var("SAM_LIVE_APP")
+    let Some(app) = std::env::var("SteamAppId")
         .ok()
         .and_then(|v| v.parse().ok())
     else {

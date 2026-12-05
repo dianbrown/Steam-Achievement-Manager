@@ -5,7 +5,16 @@ edition = "2024"
 rust-version = "1.98"
 publish = false
 
+[workspace]
+members = ["steam_backend"]
+default-members = [".", "steam_backend"]
+resolver = "3"
+
 [dependencies]
+sam-steam = { path = "steam_backend" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.61", features = ["Win32_System_Pipes", "Win32_System_Threading"] }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068" }
 

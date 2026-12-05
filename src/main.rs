@@ -19,12 +19,31 @@ enum Tab {
 
 struct Editor {
     game: Game,
+    account: Option<u64>,
     entries: Vec<Entry>,
     drafts: BTreeMap<usize, Value>,
     tab: Tab,
 }
 
 impl Editor {
+    fn reconcile(&mut self, snapshot: backend::Snapshot) {
+        let mut drafts = BTreeMap::new();
+        if self.account == Some(snapshot.account) {
+            for (index, entry) in snapshot.entries.iter().enumerate() {
+                if let Some(value) = self.drafts.iter().find_map(|(&old, value)| {
+                    let prior = &self.entries[old];
+                    (entry.key == prior.key && entry.value == prior.value && !entry.protected)
+                        .then_some(value)
+                }) {
+                    drafts.insert(index, value.clone());
+                }
+            }
+        }
+        self.account = Some(snapshot.account);
+        self.entries = snapshot.entries;
+        self.drafts = drafts;
+    }
+
     fn stage(&mut self, index: usize, value: Value) {
         let entry = &self.entries[index];
         if entry.protected {
@@ -242,6 +261,7 @@ impl Manager {
         let id = game.id;
         self.editor = Some(Editor {
             game,
+            account: None,
             entries: vec![],
             drafts: BTreeMap::new(),
             tab: Tab::Achievements,
@@ -258,7 +278,8 @@ impl Manager {
                 match result {
                     Ok(rows) => {
                         if let Some(e) = &mut this.editor {
-                            e.entries = rows;
+                            e.account = Some(rows.account);
+                            e.entries = rows.entries;
                         }
                     }
                     Err(msg) => {
@@ -333,19 +354,34 @@ impl Manager {
             .iter()
             .map(|(&i, v)| Change {
                 key: e.entries[i].key.clone(),
+                original: e.entries[i].value.clone(),
                 value: v.clone(),
             })
             .collect();
+        let Some(account) = e.account else { return };
         let id = e.game.id;
         self.busy = Some(Activity::Save);
         self.message.clear();
-        let task = cx.background_spawn(async move { backend::save(id, changes) });
+        let task = cx.background_spawn(async move {
+            backend::save(id, account, changes).map_err(|message| (message, backend::load(id)))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
-                if let Err(msg) = result {
+                if let Err((msg, reload)) = result {
                     this.message = msg;
+                    match reload {
+                        Ok(rows) => {
+                            if let Some(editor) = &mut this.editor {
+                                editor.reconcile(rows);
+                            }
+                            this.message
+                                .push_str(" Player data refreshed. Review pending edits.");
+                        }
+                        Err(error) => this.message.push_str(&format!(" Refresh failed. {error}")),
+                    }
+                    this.filter(cx);
                 } else if let Some(e) = &mut this.editor {
                     for (i, v) in std::mem::take(&mut e.drafts) {
                         e.entries[i].value = v;
@@ -362,6 +398,10 @@ impl Manager {
 }
 
 fn main() {
+    if let Some(app) = sam_steam::game_from_args(std::env::args_os()) {
+        backend::worker(app);
+        return;
+    }
     gpui_platform::application().run(|cx| {
         input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
@@ -387,4 +427,47 @@ fn main() {
         .expect("Open SAM window");
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BTreeMap, Editor, Entry, Game, Tab, Value, backend};
+    use backend::Snapshot;
+
+    fn row(key: &str, count: i32) -> Entry {
+        Entry {
+            key: key.into(),
+            name: key.into(),
+            description: String::new(),
+            protected: false,
+            value: Value::Integer(count),
+        }
+    }
+
+    #[test]
+    fn refresh_after_partial_save_keeps_only_valid_drafts_for_this_account() {
+        let mut editor = Editor {
+            game: Game {
+                id: 10,
+                name: "Fixture".into(),
+            },
+            account: Some(1),
+            entries: vec![row("unsaved", 1), row("saved", 1), row("conflict", 1)],
+            drafts: BTreeMap::new(),
+            tab: Tab::Statistics,
+        };
+        for index in 0..3 {
+            editor.stage(index, Value::Integer(2));
+        }
+        editor.reconcile(Snapshot {
+            account: 1,
+            entries: vec![row("saved", 2), row("conflict", 3), row("unsaved", 1)],
+        });
+        assert_eq!(editor.drafts, BTreeMap::from([(2, Value::Integer(2))]));
+        editor.reconcile(Snapshot {
+            account: 2,
+            entries: vec![row("unsaved", 1)],
+        });
+        assert!(editor.drafts.is_empty());
+    }
 }

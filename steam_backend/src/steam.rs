@@ -253,7 +253,7 @@ impl Steam {
         if let Some(app) = app {
             let wanted = app.to_string();
             if std::env::var("SteamAppId").ok().as_deref() != Some(wanted.as_str()) {
-                unsafe { std::env::set_var("SteamAppId", wanted) };
+                return Err(Error::MissingAppContext(app));
             }
         }
         let library = library(&steam_dir)?;
