@@ -164,17 +164,14 @@ fn entries(stats: &GameStats) -> Vec<Entry> {
             key: a.id().into(),
             name: a.name().into(),
             description: a.description().into(),
-            protected: a.def().permission != 0,
+            protected: a.is_protected(),
             value: Value::Achievement(a.unlocked()),
         })
         .chain(stats.stats().iter().map(|s| Entry {
             key: s.id().into(),
             name: s.display_name().into(),
             description: String::new(),
-            protected: s.is_protected()
-                || s.def().has_unknown_permission()
-                || s.def().set_by_trusted_server
-                || matches!(s.def().kind, sam_steam::StatKind::AverageRate(_)),
+            protected: s.is_protected(),
             value: match s.value() {
                 StatValue::Int(i) => Value::Integer(i),
                 StatValue::Float(f) => Value::Float(f),

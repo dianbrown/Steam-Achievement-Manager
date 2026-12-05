@@ -209,7 +209,7 @@ impl Stat {
     }
 
     pub fn is_protected(&self) -> bool {
-        self.def.is_protected()
+        self.def.is_protected() || matches!(self.def.kind, StatKind::AverageRate(_))
     }
 
     pub fn value(&self) -> StatValue {
@@ -221,7 +221,7 @@ impl Stat {
     }
 
     pub fn is_modified(&self) -> bool {
-        self.value != self.original
+        !values_equal(self.value, self.original)
     }
 
     pub fn parse(&self, text: &str) -> Result<StatValue, EditError> {
@@ -241,11 +241,11 @@ impl Stat {
     }
 
     pub fn check(&self, value: StatValue) -> Result<(), EditError> {
-        if value == self.original {
+        if values_equal(value, self.original) {
             return Ok(());
         }
         let id = || self.def.id.clone();
-        if self.def.is_protected() {
+        if self.is_protected() {
             return Err(EditError::ProtectedStat(id()));
         }
         let (in_range, decreased, min, max) = match (self.def.kind, value, self.original) {
@@ -255,11 +255,7 @@ impl Stat {
                 StatValue::Int(b.min),
                 StatValue::Int(b.max),
             ),
-            (
-                StatKind::Float(b) | StatKind::AverageRate(b),
-                StatValue::Float(v),
-                StatValue::Float(cur),
-            ) if v.is_finite() => (
+            (StatKind::Float(b), StatValue::Float(v), StatValue::Float(cur)) if v.is_finite() => (
                 within(&b, v),
                 v < cur,
                 StatValue::Float(b.min),
@@ -282,6 +278,14 @@ impl Stat {
             });
         }
         Ok(())
+    }
+}
+
+fn values_equal(a: StatValue, b: StatValue) -> bool {
+    match (a, b) {
+        (StatValue::Int(x), StatValue::Int(y)) => x == y,
+        (StatValue::Float(x), StatValue::Float(y)) => x == y || (x.is_nan() && y.is_nan()),
+        _ => false,
     }
 }
 
@@ -420,33 +424,80 @@ impl GameStats {
             stat.value = stat.original;
         }
     }
+}
 
-    pub fn commit(
-        &mut self,
+pub(crate) struct StagedCommit {
+    pub report: CommitReport,
+    achievements: Vec<(usize, bool)>,
+    stats: Vec<(usize, StatValue)>,
+}
+
+impl GameStats {
+    pub(crate) fn stage_and_store(
+        &self,
         target: &mut (impl UserStats + ?Sized),
-    ) -> Result<CommitReport, Error> {
-        let mut report = CommitReport::default();
-        for achievement in self.achievements.iter().filter(|a| a.is_modified()) {
+    ) -> Result<StagedCommit, Error> {
+        let mut staged = StagedCommit {
+            report: CommitReport::default(),
+            achievements: Vec::new(),
+            stats: Vec::new(),
+        };
+        for (index, achievement) in self.achievements.iter().enumerate() {
+            if !achievement.is_modified() {
+                continue;
+            }
             if !target.set_achievement(&achievement.def.id, achievement.unlocked) {
+                self.rollback_staged(&staged, target);
                 return Err(Error::SetRejected(achievement.def.id.clone()));
             }
-            report.achievements += 1;
+            staged
+                .achievements
+                .push((index, achievement.original.unlocked));
+            staged.report.achievements += 1;
         }
-        for stat in self.stats.iter().filter(|s| s.is_modified()) {
+        for (index, stat) in self.stats.iter().enumerate() {
+            if !stat.is_modified() {
+                continue;
+            }
             if !target.set_stat(&stat.def.id, stat.value) {
+                self.rollback_staged(&staged, target);
                 return Err(Error::SetRejected(stat.def.id.clone()));
             }
-            report.stats += 1;
+            staged.stats.push((index, stat.original));
+            staged.report.stats += 1;
         }
-        if report == CommitReport::default() {
-            return Ok(report);
+        if staged.report == CommitReport::default() {
+            return Ok(staged);
         }
         if !target.store_stats() {
+            self.rollback_staged(&staged, target);
             return Err(Error::StoreRejected);
         }
-        for achievement in self.achievements.iter_mut().filter(|a| a.is_modified()) {
+        Ok(staged)
+    }
+
+    pub(crate) fn rollback_staged(
+        &self,
+        staged: &StagedCommit,
+        target: &mut (impl UserStats + ?Sized),
+    ) {
+        for &(index, original) in staged.achievements.iter().rev() {
+            let _ = target.set_achievement(&self.achievements[index].def.id, original);
+        }
+        for &(index, original) in staged.stats.iter().rev() {
+            let _ = target.set_stat(&self.stats[index].def.id, original);
+        }
+    }
+
+    pub(crate) fn accept_committed(
+        &mut self,
+        staged: &StagedCommit,
+        source: &(impl UserStats + ?Sized),
+    ) {
+        for &(index, _) in &staged.achievements {
+            let achievement = &mut self.achievements[index];
             achievement.original =
-                target
+                source
                     .achievement(&achievement.def.id)
                     .unwrap_or(AchievementState {
                         unlocked: achievement.unlocked,
@@ -454,10 +505,24 @@ impl GameStats {
                     });
             achievement.unlocked = achievement.original.unlocked;
         }
-        for stat in &mut self.stats {
-            stat.original = stat.value;
+        for &(index, _) in &staged.stats {
+            let stat = &mut self.stats[index];
+            stat.original = source
+                .stat(&stat.def.id, stat.def.kind.value_kind())
+                .unwrap_or(stat.value);
+            stat.value = stat.original;
         }
-        Ok(report)
+    }
+
+    pub fn commit(
+        &mut self,
+        target: &mut (impl UserStats + ?Sized),
+    ) -> Result<CommitReport, Error> {
+        let staged = self.stage_and_store(target)?;
+        if staged.report != CommitReport::default() {
+            self.accept_committed(&staged, target);
+        }
+        Ok(staged.report)
     }
 }
 
@@ -612,5 +677,79 @@ mod tests {
             Err(Error::StoreRejected)
         ));
         assert!(stats.is_dirty());
+        assert!(!backend.achievements["ACH_WIN"].unlocked);
+    }
+
+    #[test]
+    fn commit_rolls_back_earlier_writes_on_later_rejection() {
+        let mut backend = backend();
+        let mut stats = game(&backend);
+        backend.rejected.insert("FeetTraveled".into());
+        stats.set_achievement("ACH_WIN", true).unwrap();
+        stats.set_stat_text("FeetTraveled", "9.5").unwrap();
+        assert!(matches!(
+            stats.commit(&mut backend),
+            Err(Error::SetRejected(id)) if id == "FeetTraveled"
+        ));
+        assert_eq!(backend.stores, 0);
+        assert!(!backend.achievements["ACH_WIN"].unlocked);
+        assert_eq!(backend.stats["FeetTraveled"], StatValue::Float(2.5));
+        assert!(stats.is_dirty());
+    }
+
+    #[test]
+    fn protects_gs_trusted_server_and_average_rate_stats() {
+        let mut backend = backend();
+        backend
+            .stats
+            .insert("AverageSpeed".into(), StatValue::Float(1.5));
+        backend.stats.insert("GsStat".into(), StatValue::Int(4));
+        backend
+            .stats
+            .insert("TrustedStat".into(), StatValue::Int(7));
+        let mut schema = Schema::parse(&fixture::schema_bytes(), AppId(480), "english").unwrap();
+        schema.stats.push(StatDef {
+            id: "GsStat".into(),
+            display_name: "GS Stat".into(),
+            kind: StatKind::Int(Bounds {
+                min: 0,
+                max: 100,
+                max_change: 0,
+                default: 0,
+            }),
+            increment_only: false,
+            set_by_trusted_server: false,
+            permission: 1,
+        });
+        schema.stats.push(StatDef {
+            id: "TrustedStat".into(),
+            display_name: "Trusted Stat".into(),
+            kind: StatKind::Int(Bounds {
+                min: 0,
+                max: 100,
+                max_change: 0,
+                default: 0,
+            }),
+            increment_only: false,
+            set_by_trusted_server: true,
+            permission: 0,
+        });
+        let mut stats = GameStats::read(AppId(480), schema, &backend);
+        assert!(stats.stat("AverageSpeed").unwrap().is_protected());
+        assert!(stats.stat("GsStat").unwrap().is_protected());
+        assert!(stats.stat("TrustedStat").unwrap().is_protected());
+        assert_eq!(
+            stats.set_stat("AverageSpeed", StatValue::Float(2.0)),
+            Err(EditError::ProtectedStat("AverageSpeed".into()))
+        );
+        assert_eq!(
+            stats.set_stat("GsStat", StatValue::Int(5)),
+            Err(EditError::ProtectedStat("GsStat".into()))
+        );
+        assert_eq!(
+            stats.set_stat("TrustedStat", StatValue::Int(8)),
+            Err(EditError::ProtectedStat("TrustedStat".into()))
+        );
+        assert!(!stats.is_dirty());
     }
 }
