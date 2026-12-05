@@ -1,0 +1,16 @@
+[package]
+name = "sam"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068", default-features = false, features = ["windows-manifest"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068" }
+
+[profile.release]
+opt-level = 2
+debug = 0
+strip = "debuginfo"
+codegen-units = 16

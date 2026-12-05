@@ -1,0 +1,390 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod backend;
+mod input;
+mod library;
+mod view;
+
+use backend::{Change, Entry, Value};
+use gpui::{prelude::*, *};
+use input::{Submitted, TextInput};
+use library::Game;
+use std::{collections::BTreeMap, sync::Arc};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Achievements,
+    Statistics,
+}
+
+struct Editor {
+    game: Game,
+    entries: Vec<Entry>,
+    drafts: BTreeMap<usize, Value>,
+    tab: Tab,
+}
+
+impl Editor {
+    fn stage(&mut self, index: usize, value: Value) {
+        let entry = &self.entries[index];
+        if entry.protected {
+            return;
+        }
+        if entry.value == value {
+            self.drafts.remove(&index);
+        } else {
+            self.drafts.insert(index, value);
+        }
+    }
+    fn value(&self, index: usize) -> &Value {
+        self.drafts
+            .get(&index)
+            .unwrap_or(&self.entries[index].value)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Dialog {
+    Stat(usize),
+    Leave,
+    Close(Option<usize>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Activity {
+    Discover,
+    Load,
+    Save,
+}
+
+impl Activity {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Discover => "Reading Steam library…",
+            Self::Load => "Reading player statistics…",
+            Self::Save => "Saving changes…",
+        }
+    }
+}
+
+struct Manager {
+    games: Vec<Game>,
+    editor: Option<Editor>,
+    search: Entity<TextInput>,
+    stat: Entity<TextInput>,
+    dialog: Option<Dialog>,
+    validation: Option<String>,
+    busy: Option<Activity>,
+    message: String,
+    load_failed: bool,
+    banner: Arc<Image>,
+    visible: Vec<usize>,
+    search_term: String,
+}
+
+impl Manager {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextInput::new("Search", "Search by name or App ID", cx));
+        let stat = cx.new(|cx| TextInput::new("Statistic value", "Value", cx));
+        cx.observe(&search, |this, field, cx| {
+            let term = field.read(cx).text().trim().to_lowercase();
+            if term != this.search_term {
+                this.search_term = term;
+                this.filter(cx);
+            }
+        })
+        .detach();
+        cx.subscribe(&search, |this, _, _: &Submitted, cx| this.open_search(cx))
+            .detach();
+        cx.subscribe(&stat, |this, _, _: &Submitted, cx| this.apply_stat(cx))
+            .detach();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |this, cx| {
+                if this.busy == Some(Activity::Save) {
+                    return false;
+                }
+                if matches!(this.dialog, Some(Dialog::Close(_))) {
+                    return false;
+                }
+                if this.dirty() || matches!(this.dialog, Some(Dialog::Stat(_))) {
+                    let editing = match this.dialog {
+                        Some(Dialog::Stat(i)) => Some(i),
+                        _ => None,
+                    };
+                    this.dialog = Some(Dialog::Close(editing));
+                    cx.notify();
+                    false
+                } else {
+                    true
+                }
+            })
+            .unwrap_or(true)
+        });
+        let mut manager = Self {
+            games: vec![],
+            editor: None,
+            search,
+            stat,
+            dialog: None,
+            validation: None,
+            busy: None,
+            message: String::new(),
+            load_failed: false,
+            banner: Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../assets/contours.jpg").to_vec(),
+            )),
+            visible: vec![],
+            search_term: String::new(),
+        };
+        manager.refresh(cx);
+        manager
+    }
+
+    fn dirty(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| !e.drafts.is_empty())
+    }
+
+    fn clear_search(&mut self, cx: &mut Context<Self>) {
+        self.search_term.clear();
+        let placeholder = if self.editor.is_some() {
+            "Filter by name or API key"
+        } else {
+            "Search by name or App ID"
+        };
+        self.search
+            .update(cx, |f, _| f.placeholder = placeholder.into());
+        self.search.update(cx, |f, cx| f.set_text("", cx));
+        self.filter(cx);
+    }
+
+    fn filter(&mut self, cx: &mut Context<Self>) {
+        let q = &self.search_term;
+        self.visible = match self.editor.as_ref() {
+            None => self
+                .games
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| {
+                    q.is_empty()
+                        || g.name.to_lowercase().contains(q)
+                        || g.id.to_string().contains(q)
+                })
+                .map(|(i, _)| i)
+                .collect(),
+            Some(e) => e
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    matches!(r.value, Value::Achievement(_)) == (e.tab == Tab::Achievements)
+                        && (q.is_empty()
+                            || [&r.name, &r.key, &r.description]
+                                .iter()
+                                .any(|s| s.to_lowercase().contains(q)))
+                })
+                .map(|(i, _)| i)
+                .collect(),
+        };
+        cx.notify();
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(Activity::Discover);
+        self.message.clear();
+        let task = cx.background_spawn(async { library::discover() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(games) => this.games = games,
+                    Err(msg) => this.message = msg,
+                }
+                this.filter(cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_search(&mut self, cx: &mut Context<Self>) {
+        if self.editor.is_some() || self.busy.is_some() {
+            return;
+        }
+        if let Ok(id) = self.search.read(cx).text().trim().parse::<u32>()
+            && id > 0
+        {
+            let game = self
+                .games
+                .iter()
+                .find(|g| g.id == id)
+                .cloned()
+                .unwrap_or(Game {
+                    id,
+                    name: format!("App {id}"),
+                });
+            self.open(game, cx);
+        } else if self.visible.len() == 1 {
+            self.open(self.games[self.visible[0]].clone(), cx);
+        }
+    }
+
+    fn open(&mut self, game: Game, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let id = game.id;
+        self.editor = Some(Editor {
+            game,
+            entries: vec![],
+            drafts: BTreeMap::new(),
+            tab: Tab::Achievements,
+        });
+        self.clear_search(cx);
+        self.message.clear();
+        self.load_failed = false;
+        self.busy = Some(Activity::Load);
+        let task = cx.background_spawn(async move { backend::load(id) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(rows) => {
+                        if let Some(e) = &mut this.editor {
+                            e.entries = rows;
+                        }
+                    }
+                    Err(msg) => {
+                        this.load_failed = true;
+                        this.message = msg;
+                    }
+                }
+                this.filter(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn library(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        self.dialog = None;
+        self.message.clear();
+        self.load_failed = false;
+        self.clear_search(cx);
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.is_some() || self.dialog.is_some() {
+            return;
+        }
+        let Some(e) = &mut self.editor else {
+            self.open(self.games[index].clone(), cx);
+            return;
+        };
+        if e.entries[index].protected {
+            return;
+        }
+        match e.value(index) {
+            Value::Achievement(on) => e.stage(index, Value::Achievement(!on)),
+            value => {
+                self.dialog = Some(Dialog::Stat(index));
+                self.validation = None;
+                let old = value.display();
+                self.stat.update(cx, |field, cx| {
+                    field.set_text(old, cx);
+                    window.focus(&field.focus_handle(cx), cx);
+                });
+            }
+        }
+        self.message.clear();
+        cx.notify();
+    }
+
+    fn apply_stat(&mut self, cx: &mut Context<Self>) {
+        let (Some(e), Some(Dialog::Stat(i))) = (&mut self.editor, self.dialog) else {
+            return;
+        };
+        match e.entries[i].value.parse_stat(self.stat.read(cx).text()) {
+            Ok(value) => {
+                e.stage(i, value);
+                self.dialog = None;
+                self.validation = None;
+            }
+            Err(msg) => self.validation = Some(msg.into()),
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty() || self.busy.is_some() || self.dialog.is_some() {
+            return;
+        }
+        let e = self.editor.as_ref().unwrap();
+        let changes = e
+            .drafts
+            .iter()
+            .map(|(&i, v)| Change {
+                key: e.entries[i].key.clone(),
+                value: v.clone(),
+            })
+            .collect();
+        let id = e.game.id;
+        self.busy = Some(Activity::Save);
+        self.message.clear();
+        let task = cx.background_spawn(async move { backend::save(id, changes) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                if let Err(msg) = result {
+                    this.message = msg;
+                } else if let Some(e) = &mut this.editor {
+                    for (i, v) in std::mem::take(&mut e.drafts) {
+                        e.entries[i].value = v;
+                    }
+                    this.message = "Changes saved to Steam.".into();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+fn main() {
+    gpui_platform::application().run(|cx| {
+        input::bind_keys(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1040.), px(730.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(640.), px(460.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Steam Achievement Manager".into()),
+                    appears_transparent: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Manager::new(window, cx)),
+        )
+        .expect("Open SAM window");
+        cx.activate(true);
+    });
+}
