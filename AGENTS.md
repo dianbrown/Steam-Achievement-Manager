@@ -11,6 +11,13 @@ This repository contains the Windows-only Rust GPUI implementation of Steam Achi
 - **Main-gated releases.** Tag releases (`v*`) only from commits reachable on `main`. The release workflow rejects tags that are not ancestors of `origin/main`.
 - **Rust formatting and linting.** Run `cargo fmt --all` and keep `cargo clippy --locked --workspace --all-targets -- -D warnings` clean before committing.
 
+## Interface design
+
+- Show the game library and its search results as a responsive grid of landscape Steam artwork. Use modestly rounded corners, consistent gaps and a full-tile click target.
+- Keep the grainy blue, white and violet gradient visible between tiles and through light translucent controls. Preserve the colors and contrast of the original game artwork.
+- Use neutral text for titles, controls, status and the SAM wordmark. Omit eyebrow text, decorative category labels and redundant headings.
+- Carry the glass surfaces, spacing and typography through the editor and dialogs. Keep focus, selection and pending edits legible with keyboard or mouse.
+
 ## Local verification
 
 Run these checks before committing:
