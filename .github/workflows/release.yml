@@ -65,6 +65,7 @@ jobs:
         run: |
           python tools/package_release.py --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/check_runtime.ps1 target/release/sam.exe
           python tools/package_release.py --source target/release/sam.exe --out dist
 
       - name: Publish GitHub Release
