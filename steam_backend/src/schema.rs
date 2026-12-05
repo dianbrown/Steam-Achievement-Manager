@@ -23,7 +23,7 @@ pub struct AchievementDef {
 
 impl AchievementDef {
     pub fn is_protected(&self) -> bool {
-        self.permission & 3 != 0
+        self.permission != 0
     }
 }
 
@@ -69,11 +69,11 @@ pub struct StatDef {
 
 impl StatDef {
     pub fn is_protected(&self) -> bool {
-        self.permission & 2 != 0
+        self.permission != 0 || self.set_by_trusted_server
     }
 
     pub fn has_unknown_permission(&self) -> bool {
-        self.permission & !2 != 0
+        self.permission & !3 != 0
     }
 }
 
@@ -416,5 +416,47 @@ mod tests {
     fn missing_app_node_is_an_error() {
         let err = Schema::parse(&fixture::schema_bytes(), AppId(440), "english").unwrap_err();
         assert!(matches!(err, Error::SchemaMissingStats(AppId(440))));
+    }
+
+    #[test]
+    fn protects_all_non_client_permissions_and_trusted_server_stats() {
+        let make_stat = |permission, set_by_trusted_server| StatDef {
+            id: "S".into(),
+            display_name: "S".into(),
+            kind: StatKind::Int(Bounds {
+                min: 0,
+                max: 10,
+                max_change: 0,
+                default: 0,
+            }),
+            increment_only: false,
+            set_by_trusted_server,
+            permission,
+        };
+        assert!(!make_stat(0, false).is_protected());
+        assert!(!make_stat(0, false).has_unknown_permission());
+        assert!(make_stat(1, false).is_protected());
+        assert!(!make_stat(1, false).has_unknown_permission());
+        assert!(make_stat(2, false).is_protected());
+        assert!(!make_stat(2, false).has_unknown_permission());
+        assert!(make_stat(3, false).is_protected());
+        assert!(!make_stat(3, false).has_unknown_permission());
+        assert!(make_stat(4, false).is_protected());
+        assert!(make_stat(4, false).has_unknown_permission());
+        assert!(make_stat(0, true).is_protected());
+
+        let make_ach = |permission| AchievementDef {
+            id: "A".into(),
+            name: "A".into(),
+            description: String::new(),
+            icon_unlocked: None,
+            icon_locked: None,
+            hidden: false,
+            permission,
+        };
+        assert!(!make_ach(0).is_protected());
+        assert!(make_ach(1).is_protected());
+        assert!(make_ach(2).is_protected());
+        assert!(make_ach(4).is_protected());
     }
 }

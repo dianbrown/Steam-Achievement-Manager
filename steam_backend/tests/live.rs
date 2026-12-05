@@ -88,10 +88,30 @@ fn picker_session_reads_account_without_writes() {
 fn game_session_reads_stats_without_writes() {
     let Some(app) = std::env::var("SAM_LIVE_APP")
         .ok()
-        .and_then(|v| v.parse().ok())
+        .and_then(|v| v.parse::<u32>().ok())
     else {
         return;
     };
+    let expected_env = app.to_string();
+    if std::env::var("SteamAppId").ok().as_deref() != Some(expected_env.as_str()) {
+        assert!(matches!(
+            Steam::connect(Some(AppId(app))),
+            Err(sam_steam::Error::AppIdEnvMismatch { expected, .. }) if expected == AppId(app)
+        ));
+        let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args([
+                "--exact",
+                "game_session_reads_stats_without_writes",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("SAM_LIVE_APP", &expected_env)
+            .env("SteamAppId", &expected_env)
+            .status()
+            .expect("spawn game session test");
+        assert!(status.success());
+        return;
+    }
     let mut steam = Steam::connect(Some(AppId(app))).expect("connect to Steam");
     let stats = steam
         .load_stats(Duration::from_secs(10))
