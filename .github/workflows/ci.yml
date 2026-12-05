@@ -37,6 +37,7 @@ jobs:
       - name: Lint no-comments
         run: |
           python tools/check_no_comments.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_no_comments.py
 
       - name: Install Rust toolchain
@@ -51,17 +52,18 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-targets
+        run: cargo test --locked --workspace --all-targets
 
       - name: Build release binary
-        run: cargo build --release --bin sam
+        run: cargo build --locked --release --bin sam
 
       - name: Package and verify sam.exe
         run: |
           python tools/package_release.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/package_release.py --source target/release/sam.exe --out dist
 
       - name: Upload sam.exe artifact

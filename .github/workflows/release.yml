@@ -31,13 +31,14 @@ jobs:
           }
           git merge-base --is-ancestor HEAD refs/remotes/origin/main
           if ($LASTEXITCODE -ne 0) {
-            Write-Error "Tag ${{ github.ref_name }} ($($env:GITHUB_SHA)) is not an ancestor of origin/main."
+            Write-Error "Tag $env:GITHUB_REF_NAME ($($env:GITHUB_SHA)) is not an ancestor of origin/main."
             exit 1
           }
 
       - name: Lint no-comments
         run: |
           python tools/check_no_comments.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_no_comments.py
 
       - name: Install Rust toolchain
@@ -52,21 +53,22 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --all-targets
+        run: cargo test --locked --workspace --all-targets
 
       - name: Build release binary
-        run: cargo build --release --bin sam
+        run: cargo build --locked --release --bin sam
 
       - name: Package sam.exe
         run: |
           python tools/package_release.py --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/package_release.py --source target/release/sam.exe --out dist
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" dist/sam.exe --verify-tag --title "${{ github.ref_name }}" --generate-notes
+          gh release create "$env:GITHUB_REF_NAME" dist/sam.exe --verify-tag --title "$env:GITHUB_REF_NAME" --generate-notes

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 EXPECTED_NAME = "sam.exe"
-PE_MAGIC = b"MZ"
+PE_MAGIC = b"PE\x00\x00"
 
 
 def sha256_file(path: Path) -> str:
@@ -24,21 +24,26 @@ def verify_pe_executable(path: Path) -> int:
     if path.name.lower() != EXPECTED_NAME:
         raise ValueError(f"Expected binary named {EXPECTED_NAME}, got {path.name}")
     size = path.stat().st_size
-    if size < len(PE_MAGIC):
-        raise ValueError(f"Binary is empty or truncated: {path} ({size} bytes)")
     with path.open("rb") as handle:
-        header = handle.read(len(PE_MAGIC))
-    if header != PE_MAGIC:
-        raise ValueError(f"Binary is not a valid Windows PE executable: {path}")
+        dos = handle.read(64)
+        if len(dos) != 64 or dos[:2] != b"MZ":
+            raise ValueError(f"Missing DOS header in {path}")
+        offset = int.from_bytes(dos[60:64], "little")
+        if offset < 64 or offset + 26 > size:
+            raise ValueError(f"Invalid PE header offset in {path}")
+        handle.seek(offset)
+        header = handle.read(26)
+        if header[:4] != PE_MAGIC or header[4:6] != bytes.fromhex("6486") or header[24:26] != bytes.fromhex("0b02"):
+            raise ValueError(f"Expected a Windows x64 PE image in {path}")
     return size
 
 
 def package_release(source: Path, out_dir: Path) -> tuple[Path, int, str]:
     size = verify_pe_executable(source)
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     destination = out_dir / EXPECTED_NAME
+    if any(entry != destination for entry in out_dir.iterdir()):
+        raise ValueError(f"Choose a dedicated, empty output directory: {out_dir}")
     shutil.copy2(source, destination)
 
     staged = [entry.name for entry in out_dir.iterdir()]
@@ -53,14 +58,14 @@ def run_self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         valid_exe = root / EXPECTED_NAME
-        valid_exe.write_bytes(b"MZ" + b"\x00" * 62)
+        valid_exe.write_bytes(b"MZ" + bytes(58) + (64).to_bytes(4, "little") + PE_MAGIC + bytes.fromhex("6486") + bytes(18) + bytes.fromhex("0b02"))
         out_dir = root / "dist"
         out_dir.mkdir()
-        (out_dir / "stale.pdb").write_bytes(b"stale")
+
 
         staged, size, digest = package_release(valid_exe, out_dir)
         assert staged == out_dir / EXPECTED_NAME
-        assert size == 64
+        assert size == 90
         assert len(digest) == 64
         assert [p.name for p in out_dir.iterdir()] == [EXPECTED_NAME]
 
