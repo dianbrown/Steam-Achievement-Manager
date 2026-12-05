@@ -55,6 +55,14 @@ impl Editor {
             self.drafts.insert(index, value);
         }
     }
+    fn stage_achievements(&mut self, shown: &[usize], target: Option<bool>) {
+        for &index in shown {
+            if let Value::Achievement(current) = self.value(index) {
+                self.stage(index, Value::Achievement(target.unwrap_or(!current)));
+            }
+        }
+    }
+
     fn value(&self, index: usize) -> &Value {
         self.drafts
             .get(&index)
@@ -469,5 +477,36 @@ mod tests {
             entries: vec![row("unsaved", 1)],
         });
         assert!(editor.drafts.is_empty());
+    }
+
+    #[test]
+    fn bulk_actions_stage_only_visible_editable_achievements() {
+        let row = |key: &str, value, protected| Entry {
+            key: key.into(),
+            name: key.into(),
+            description: String::new(),
+            protected,
+            value,
+        };
+        let mut e = Editor {
+            game: Game {
+                id: 1,
+                name: "Game".into(),
+            },
+            account: Some(1),
+            entries: vec![
+                row("visible", Value::Achievement(false), false),
+                row("protected", Value::Achievement(false), true),
+                row("hidden", Value::Achievement(false), false),
+                row("score", Value::Integer(2), false),
+            ],
+            drafts: BTreeMap::new(),
+            tab: Tab::Achievements,
+        };
+        e.stage_achievements(&[0, 1, 3], Some(true));
+        assert_eq!(e.drafts, BTreeMap::from([(0, Value::Achievement(true))]));
+        assert_eq!(e.entries[0].value, Value::Achievement(false));
+        e.stage_achievements(&[0, 1], None);
+        assert!(e.drafts.is_empty());
     }
 }

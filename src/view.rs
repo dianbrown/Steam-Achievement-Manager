@@ -276,16 +276,38 @@ impl Manager {
             Some(e) if e.tab == Tab::Achievements => "Achievements",
             Some(_) => "Statistics",
         };
-        body = body.child(
-            row()
-                .flex_none()
-                .justify_between()
-                .h(px(32.))
-                .px_4()
-                .bg(rgb(0x202930))
-                .child(label(caption))
-                .child(label(format!("{} shown", self.visible.len()))),
-        );
+        let mut header = row()
+            .flex_none()
+            .gap_3()
+            .h(px(40.))
+            .px_4()
+            .bg(rgb(0x202930))
+            .child(label(caption).flex_1())
+            .child(label(format!("{} shown", self.visible.len())));
+        if self
+            .editor
+            .as_ref()
+            .is_some_and(|e| e.tab == Tab::Achievements)
+            && !self.visible.is_empty()
+            && self.busy.is_none()
+        {
+            for (id, caption, target) in [
+                ("lock-shown", "Lock shown", Some(false)),
+                ("unlock-shown", "Unlock shown", Some(true)),
+                ("invert-shown", "Invert shown", None),
+            ] {
+                header = header.child(button(id, caption, false).h(px(26.)).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(editor) = &mut this.editor {
+                            editor.stage_achievements(&this.visible, target);
+                            this.message.clear();
+                            cx.notify();
+                        }
+                    },
+                )));
+            }
+        }
+        body = body.child(header);
         if self.visible.is_empty() {
             let empty = if let Some(busy) = self.busy {
                 busy.label()
