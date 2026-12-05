@@ -82,8 +82,8 @@ fn control(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
 
 fn secondary(control: Stateful<Div>) -> Stateful<Div> {
     control
-        .bg(white(0x99))
-        .border_color(white(0xd9))
+        .bg(white(0xa6))
+        .border_color(ink(0x1f))
         .text_color(rgb(INK))
         .hover(|style| style.bg(white(0xe6)))
         .active(|style| style.bg(white(0xf7)))

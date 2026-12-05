@@ -633,7 +633,7 @@ impl Render for TextInput {
             .border_1()
             .text_size(px(14.))
             .text_color(gpui::rgb(INK))
-            .border_color(if focused { ink(0x8c) } else { white(0xe6) })
+            .border_color(if focused { ink(0x8c) } else { ink(0x1f) })
             .bg(white(if focused { 0xf7 } else { 0xb3 }))
             .overflow_hidden()
             .children(

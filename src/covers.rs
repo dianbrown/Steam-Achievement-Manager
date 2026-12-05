@@ -15,7 +15,7 @@ use std::{
 pub const TILE: (u32, u32) = (640, 384);
 const HERO_WIDTH: u32 = 1600;
 const LOGO_BOX: (u32, u32) = (720, 300);
-const KEEP: usize = 60;
+const KEEP: usize = 48;
 const FLAT_NAMES: [&str; 4] = [
     "header.jpg",
     "library_header.jpg",
@@ -84,16 +84,25 @@ pub struct Covers {
     running: [usize; 2],
     recent: VecDeque<u32>,
     offline: bool,
+    on_screen: usize,
 }
 
 impl Covers {
+    pub fn fit_screen(&mut self, tiles: usize) {
+        self.on_screen = tiles;
+    }
+
+    fn budget(&self) -> usize {
+        KEEP.max(self.on_screen * 2)
+    }
+
     pub fn root(&self) -> Option<PathBuf> {
         self.root.clone()
     }
 
-    pub fn reset(&mut self, root: PathBuf) -> Vec<Arc<RenderImage>> {
+    pub fn reset(&mut self, root: Option<PathBuf>) -> Vec<Arc<RenderImage>> {
         self.offline = false;
-        let stale = if self.root.as_ref() == Some(&root) {
+        let stale = if self.root == root {
             self.slots.retain(|_, slot| !matches!(slot, Slot::Missing));
             vec![]
         } else {
@@ -106,7 +115,7 @@ impl Covers {
                 })
                 .collect()
         };
-        self.root = Some(root);
+        self.root = root;
         stale
     }
 
@@ -170,7 +179,7 @@ impl Covers {
                 self.slots.insert(id, Slot::Ready(cover));
                 self.recent.push_back(id);
                 let mut evicted = vec![];
-                while self.recent.len() > KEEP {
+                while self.recent.len() > self.budget() {
                     let Some(old) = self.recent.pop_front() else {
                         break;
                     };
@@ -441,8 +450,8 @@ fn frame_fit(image: &DynamicImage, width: u32, height: u32) -> RgbaImage {
     tile
 }
 
-fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
-    for pixel in pixels.chunks_exact_mut(4) {
+pub fn render(mut pixels: RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
@@ -583,17 +592,33 @@ mod tests {
     }
 
     #[test]
+    fn a_screen_full_of_tiles_widens_the_budget_so_visible_covers_stay() {
+        let mut covers = Covers::default();
+        covers.fit_screen(KEEP);
+        let mut released = 0;
+        for id in 0..(KEEP as u32 * 2 + 1) {
+            covers.view(id);
+            covers.start(|_| true);
+            released += covers
+                .finish(id, Source::Local, Outcome::Ready(cover()))
+                .len();
+        }
+        assert_eq!(released, 1);
+        assert!(matches!(covers.view(1), View::Ready(_)));
+    }
+
+    #[test]
     fn reset_keeps_covers_for_the_same_root_and_retries_missing_art() {
         let mut covers = Covers::default();
-        assert!(covers.reset(PathBuf::from("steam")).is_empty());
+        assert!(covers.reset(Some(PathBuf::from("steam"))).is_empty());
         covers.view(1);
         covers.view(2);
         covers.start(|_| true);
         covers.finish(2, Source::Local, Outcome::Ready(cover()));
         covers.finish(1, Source::Local, Outcome::Offline);
-        assert!(covers.reset(PathBuf::from("steam")).is_empty());
+        assert!(covers.reset(Some(PathBuf::from("steam"))).is_empty());
         assert!(matches!(covers.view(2), View::Ready(_)));
         assert!(matches!(covers.view(1), View::Pending));
-        assert_eq!(covers.reset(PathBuf::from("other")).len(), 1);
+        assert_eq!(covers.reset(Some(PathBuf::from("other"))).len(), 1);
     }
 }

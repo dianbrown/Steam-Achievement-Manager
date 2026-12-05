@@ -102,6 +102,11 @@ impl Manager {
         }
         let metrics = Metrics::for_width(f32::from(window.viewport_size().width));
         self.columns = metrics.columns;
+        let rows_on_screen = (f32::from(window.viewport_size().height)
+            / f32::from(metrics.tile.height + px(GAP)))
+        .ceil() as usize
+            + 1;
+        self.covers.fit_screen(metrics.columns * rows_on_screen);
         let rows = self.visible.len().div_ceil(metrics.columns);
         container.child(
             uniform_list(

@@ -106,7 +106,12 @@ impl Manager {
                     (total, false) => format!("{} of {total}", self.visible.len()),
                 };
                 bar.child(wordmark)
-                    .child(div().flex_1().max_w(px(560.)).child(self.search.clone()))
+                    .child(
+                        div()
+                            .flex_basis(px(560.))
+                            .min_w(px(180.))
+                            .child(self.search.clone()),
+                    )
                     .children(open_id.map(|id| {
                         primary("open", format!("Open App {id}"), self.busy.is_none()).on_click(
                             cx.listener(|this, _, window, cx| {
@@ -117,14 +122,10 @@ impl Manager {
                             }),
                         )
                     }))
-                    .child(
-                        drag_region()
-                            .flex_1()
-                            .justify_end()
-                            .when(!self.games.is_empty(), |region| {
-                                region.child(muted(count).flex_none())
-                            }),
-                    )
+                    .child(drag_region().flex_1())
+                    .when(!self.games.is_empty(), |bar| {
+                        bar.child(drag_region().flex_none().child(muted(count)))
+                    })
                     .child(
                         icon_button("refresh", "\u{e72c}", "Refresh library")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -139,6 +140,7 @@ impl Manager {
                 .child(
                     drag_region()
                         .flex_1()
+                        .min_w(px(120.))
                         .gap_3()
                         .child(
                             div()
@@ -148,9 +150,16 @@ impl Manager {
                                 .truncate()
                                 .child(editor.game.name.clone()),
                         )
-                        .child(muted(format!("App {}", editor.game.id)).flex_none()),
+                        .when(f32::from(window.viewport_size().width) >= 860., |title| {
+                            title.child(muted(format!("App {}", editor.game.id)).flex_none())
+                        }),
                 )
-                .child(div().w(px(300.)).min_w(px(150.)).child(self.search.clone())),
+                .child(
+                    div()
+                        .flex_basis(px(300.))
+                        .min_w(px(170.))
+                        .child(self.search.clone()),
+                ),
         };
         bar.children(window_controls(window))
     }

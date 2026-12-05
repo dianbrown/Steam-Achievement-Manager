@@ -326,18 +326,16 @@ impl Manager {
         }
         self.busy = Some(Activity::Discover);
         self.message.clear();
-        let task = cx.background_spawn(async { library::discover() });
+        let task = cx.background_spawn(async { (library::discover(), library::steam_dir()) });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, root) = task.await;
             this.update(cx, |this, cx| {
                 this.busy = None;
+                for image in this.covers.reset(root) {
+                    cx.drop_image(image, None);
+                }
                 match result {
-                    Ok(library) => {
-                        for image in this.covers.reset(library.root) {
-                            cx.drop_image(image, None);
-                        }
-                        this.games = library.games;
-                    }
+                    Ok(games) => this.games = games,
                     Err(msg) => this.message = msg,
                 }
                 this.filter(cx);

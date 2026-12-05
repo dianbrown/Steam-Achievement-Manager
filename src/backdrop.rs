@@ -1,5 +1,6 @@
+use crate::covers::render;
 use gpui::{prelude::*, *};
-use image::{Frame, ImageFormat, RgbaImage};
+use image::{ImageFormat, RgbaImage};
 use std::sync::Arc;
 
 const GRAIN: u32 = 256;
@@ -12,18 +13,15 @@ pub struct Backdrop {
 
 impl Backdrop {
     pub fn new() -> Self {
-        let mut field = image::load_from_memory_with_format(
+        let field = image::load_from_memory_with_format(
             include_bytes!("../assets/backdrop.png"),
             ImageFormat::Png,
         )
         .expect("bundled backdrop decodes")
         .to_rgba8();
-        for pixel in field.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
         Self {
-            field: Arc::new(RenderImage::new(vec![Frame::new(field)])),
-            grain: Arc::new(RenderImage::new(vec![Frame::new(grain(GRAIN))])),
+            field: render(field),
+            grain: render(grain(GRAIN)),
         }
     }
 

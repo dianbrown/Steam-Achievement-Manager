@@ -346,6 +346,15 @@ fn discover_from(root: &Path, steam: Option<&dyn OwnershipSource>) -> Result<Vec
     Ok(games)
 }
 
+pub fn steam_dir() -> Option<PathBuf> {
+    steam_root(
+        sam_steam::steam_install_dir()
+            .or_else(registry_path)
+            .as_deref(),
+    )
+    .ok()
+}
+
 pub fn discover() -> Result<Vec<Game>, String> {
     let registered = sam_steam::steam_install_dir().or_else(registry_path);
     let root = steam_root(registered.as_deref())?;
