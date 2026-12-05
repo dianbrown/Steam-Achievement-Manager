@@ -1,6 +1,8 @@
 use gpui::{prelude::*, *};
 
 pub const INK: u32 = 0x10151f;
+pub const CHARCOAL: u32 = 0x1e1f24;
+pub const CHARCOAL_TEXT: u32 = 0xeceef2;
 pub const ICONS: &str = "Segoe MDL2 Assets";
 pub const RADIUS: f32 = 12.;
 
@@ -10,6 +12,46 @@ pub fn ink(alpha: u8) -> Rgba {
 
 pub fn white(alpha: u8) -> Rgba {
     rgba(0xffffff00 | alpha as u32)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Glass,
+    Charcoal,
+}
+
+impl Surface {
+    pub fn text(self) -> Rgba {
+        match self {
+            Surface::Glass => rgb(INK),
+            Surface::Charcoal => rgb(CHARCOAL_TEXT),
+        }
+    }
+
+    pub fn tint(self, alpha: u8) -> Rgba {
+        match self {
+            Surface::Glass => ink(alpha),
+            Surface::Charcoal => white(alpha),
+        }
+    }
+}
+
+pub fn charcoal_bar() -> Div {
+    row()
+        .flex_none()
+        .bg(rgb(CHARCOAL))
+        .border_color(rgb(0x34363d))
+        .text_color(Surface::Charcoal.text())
+}
+
+fn focus_ring() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: white(0xe6).into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }]
 }
 
 pub fn lift() -> Vec<BoxShadow> {
@@ -77,30 +119,40 @@ fn control(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
         .text_size(px(13.5))
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
-        .focus_visible(|style| style.border_2().border_color(ink(0xe6)))
 }
 
-fn secondary(control: Stateful<Div>) -> Stateful<Div> {
-    control
-        .bg(white(0xa6))
-        .border_color(ink(0x1f))
-        .text_color(rgb(INK))
-        .hover(|style| style.bg(white(0xe6)))
-        .active(|style| style.bg(white(0xf7)))
+fn secondary(control: Stateful<Div>, surface: Surface) -> Stateful<Div> {
+    match surface {
+        Surface::Glass => control
+            .bg(white(0xa6))
+            .border_color(ink(0x1f))
+            .text_color(rgb(INK))
+            .hover(|style| style.bg(white(0xe6)))
+            .active(|style| style.bg(white(0xf7)))
+            .focus_visible(|style| style.border_2().border_color(ink(0xe6))),
+        Surface::Charcoal => control
+            .bg(white(0x0f))
+            .border_color(white(0x1a))
+            .text_color(rgb(CHARCOAL_TEXT))
+            .hover(|style| style.bg(white(0x1f)).border_color(white(0x2e)))
+            .active(|style| style.bg(white(0x2e)))
+            .focus_visible(|style| style.border_2().border_color(white(0xd9))),
+    }
 }
 
 pub fn button(id: impl Into<ElementId>, caption: impl Into<SharedString>) -> Stateful<Div> {
     let caption = caption.into();
-    secondary(control(id, caption.clone())).child(caption)
+    secondary(control(id, caption.clone()), Surface::Glass).child(caption)
 }
 
 pub fn glyph_button(
     id: impl Into<ElementId>,
     code: &'static str,
     caption: impl Into<SharedString>,
+    surface: Surface,
 ) -> Stateful<Div> {
     let caption = caption.into();
-    secondary(control(id, caption.clone()))
+    secondary(control(id, caption.clone()), surface)
         .pl(px(11.))
         .child(glyph(code).text_size(px(12.)))
         .child(caption)
@@ -110,22 +162,42 @@ pub fn primary(
     id: impl Into<ElementId>,
     caption: impl Into<SharedString>,
     enabled: bool,
+    surface: Surface,
 ) -> Stateful<Div> {
     let caption = caption.into();
     let control = control(id, caption.clone()).child(caption);
-    if enabled {
-        control
+    match (surface, enabled) {
+        (Surface::Glass, true) => control
             .bg(rgb(INK))
             .border_color(rgb(INK))
             .text_color(rgb(0xffffff))
             .hover(|style| style.bg(rgb(0x283041)))
             .active(|style| style.bg(rgb(0x3a4356)))
-    } else {
-        control
+            .focus_visible(|style| style.border_2().border_color(ink(0xe6))),
+        (Surface::Glass, false) => control
             .bg(ink(0x24))
             .border_color(ink(0x0f))
             .text_color(ink(0x80))
             .cursor_default()
+            .focus_visible(|style| style.border_2().border_color(ink(0xe6))),
+        (Surface::Charcoal, true) => control
+            .bg(rgb(CHARCOAL_TEXT))
+            .border_color(rgb(CHARCOAL_TEXT))
+            .text_color(rgb(CHARCOAL))
+            .hover(|style| style.bg(rgb(0xffffff)).border_color(rgb(0xffffff)))
+            .active(|style| style.bg(rgb(0xd3d6dd)).border_color(rgb(0xd3d6dd)))
+            .focus_visible(|style| {
+                style
+                    .border_2()
+                    .border_color(rgb(CHARCOAL))
+                    .shadow(focus_ring())
+            }),
+        (Surface::Charcoal, false) => control
+            .bg(white(0x0f))
+            .border_color(white(0x14))
+            .text_color(white(0x6b))
+            .cursor_default()
+            .focus_visible(|style| style.border_2().border_color(white(0x8c))),
     }
 }
 
@@ -133,8 +205,9 @@ pub fn icon_button(
     id: impl Into<ElementId>,
     code: &'static str,
     label: impl Into<SharedString>,
+    surface: Surface,
 ) -> Stateful<Div> {
-    secondary(control(id, label.into()))
+    secondary(control(id, label.into()), surface)
         .w(px(34.))
         .px_0()
         .child(glyph(code).text_size(px(13.)))

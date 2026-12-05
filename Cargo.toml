@@ -19,6 +19,9 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinHttp", "Win32
 gpui = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068", default-features = false, features = ["windows-manifest"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "aed37547d8543000494fb69101c05daec5891068" }
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [profile.release]
 opt-level = 2
 debug = 0

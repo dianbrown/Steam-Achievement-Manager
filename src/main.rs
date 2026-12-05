@@ -176,6 +176,7 @@ impl Manager {
         let search = cx.new(|cx| {
             let mut field = TextInput::new("Search", "Search by name or App ID", cx);
             field.leading = Some("\u{e721}");
+            field.surface = theme::Surface::Charcoal;
             field
         });
         let stat = cx.new(|cx| TextInput::new("Statistic value", "Value", cx));

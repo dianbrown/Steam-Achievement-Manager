@@ -1,7 +1,7 @@
 use super::*;
 use crate::theme::{
-    INK, button, glass, glyph, glyph_button, icon_button, ink, lift, muted, primary, row, stack,
-    white,
+    INK, Surface, button, charcoal_bar, glass, glyph, glyph_button, icon_button, ink, lift, muted,
+    primary, row, stack, white,
 };
 
 mod editor;
@@ -35,12 +35,19 @@ fn window_controls(window: &Window) -> impl Iterator<Item = Stateful<Div>> {
             .h_full()
             .flex_none()
             .justify_center()
-            .text_color(rgb(INK))
+            .text_color(Surface::Charcoal.text())
             .hover(move |style| {
                 if id == "close" {
-                    style.bg(rgb(INK)).text_color(white(0xff))
+                    style.bg(rgb(0xc42b1c)).text_color(white(0xff))
                 } else {
-                    style.bg(ink(0x14))
+                    style.bg(white(0x1a))
+                }
+            })
+            .active(move |style| {
+                if id == "close" {
+                    style.bg(rgb(0xa52a1e)).text_color(white(0xff))
+                } else {
+                    style.bg(white(0x29))
                 }
             })
             .child(glyph(code).text_size(px(10.)))
@@ -84,14 +91,11 @@ pub(super) fn notice(
 
 impl Manager {
     fn top_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut bar = row()
+        let mut bar = charcoal_bar()
             .h(px(BAR_HEIGHT))
-            .flex_none()
             .pl(px(14.))
             .gap_3()
-            .bg(white(0x8c))
-            .border_b_1()
-            .border_color(white(0xb3));
+            .border_b_1();
         let wordmark = drag_region().flex_none().pl(px(4.)).pr_2().child(
             div()
                 .text_size(px(15.))
@@ -115,28 +119,36 @@ impl Manager {
                             .child(self.search.clone()),
                     )
                     .children(open_id.map(|id| {
-                        primary("open", format!("Open App {id}"), self.busy.is_none()).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_search(cx);
-                                if this.editor.is_some() {
-                                    window.focus(&this.list_focus, cx);
-                                }
-                            }),
+                        primary(
+                            "open",
+                            format!("Open App {id}"),
+                            self.busy.is_none(),
+                            Surface::Charcoal,
                         )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_search(cx);
+                            if this.editor.is_some() {
+                                window.focus(&this.list_focus, cx);
+                            }
+                        }))
                     }))
                     .child(drag_region().flex_1())
                     .when(!self.games.is_empty(), |bar| {
-                        bar.child(drag_region().flex_none().child(muted(count)))
+                        bar.child(
+                            drag_region()
+                                .flex_none()
+                                .child(muted(count).text_color(Surface::Charcoal.tint(0xa6))),
+                        )
                     })
                     .child(
-                        icon_button("refresh", "\u{e72c}", "Refresh library")
+                        icon_button("refresh", "\u{e72c}", "Refresh library", Surface::Charcoal)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .child(div().w(px(2.)))
             }
             (Some(editor), false) => bar
                 .child(
-                    glyph_button("library", "\u{e72b}", "Library")
+                    glyph_button("library", "\u{e72b}", "Library", Surface::Charcoal)
                         .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                 )
                 .child(
@@ -153,7 +165,11 @@ impl Manager {
                                 .child(editor.game.name.clone()),
                         )
                         .when(f32::from(window.viewport_size().width) >= 860., |title| {
-                            title.child(muted(format!("App {}", editor.game.id)).flex_none())
+                            title.child(
+                                muted(format!("App {}", editor.game.id))
+                                    .flex_none()
+                                    .text_color(Surface::Charcoal.tint(0xa6)),
+                            )
                         }),
                 )
                 .child(
@@ -314,7 +330,7 @@ impl Manager {
                             .child(error.clone()),
                     );
                 }
-                primary("stage", "Stage value", true)
+                primary("stage", "Stage value", true, Surface::Glass)
                     .on_click(cx.listener(|this, _, window, cx| this.apply_stat(window, cx)))
             }
             Dialog::Close(_) | Dialog::Leave => {
@@ -326,7 +342,7 @@ impl Manager {
                             .child("Discard unsaved changes?"),
                     )
                     .child(muted("Your edits have not been saved to Steam.").text_size(px(13.5)));
-                primary("discard", "Discard changes", true).on_click(cx.listener(
+                primary("discard", "Discard changes", true, Surface::Glass).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.library(window, cx);
                         if matches!(dialog, Dialog::Close(_)) {

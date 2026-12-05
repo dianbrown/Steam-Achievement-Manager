@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::{inset_ring, segment, switch};
+use crate::theme::{charcoal_bar, inset_ring, segment, switch};
 
 const ROW_HEIGHT: f32 = 64.;
 
@@ -150,9 +150,9 @@ impl Manager {
                 ("invert-shown", "\u{e8ab}", "Invert shown", None),
             ] {
                 let control = if wide {
-                    glyph_button(id, code, caption)
+                    glyph_button(id, code, caption, Surface::Glass)
                 } else {
-                    icon_button(id, code, caption)
+                    icon_button(id, code, caption, Surface::Glass)
                 };
                 header = header.child(control.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(editor) = &mut this.editor {
@@ -340,25 +340,22 @@ impl Manager {
             }
         });
         let ready = self.dirty() && self.busy.is_none();
-        row()
-            .flex_none()
+        charcoal_bar()
             .h(px(60.))
             .px(px(24.))
             .gap_3()
-            .bg(white(0x8c))
             .border_t_1()
-            .border_color(white(0xb3))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(13.))
-                    .text_color(ink(0xbf))
+                    .text_color(Surface::Charcoal.tint(0xbf))
                     .child(status),
             )
             .child(
-                primary("save", "Save changes", ready)
+                primary("save", "Save changes", ready, Surface::Charcoal)
                     .aria_keyshortcuts("Control+S")
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )

@@ -1,4 +1,4 @@
-use crate::theme::{INK, glyph, ink, white};
+use crate::theme::{Surface, glyph, ink, white};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
@@ -53,6 +53,7 @@ pub struct TextInput {
     content: SharedString,
     pub(crate) placeholder: SharedString,
     pub(crate) leading: Option<&'static str>,
+    pub(crate) surface: Surface,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -75,6 +76,7 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: placeholder.into(),
             leading: None,
+            surface: Surface::Glass,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -471,8 +473,16 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
+        let surface = input.surface;
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), ink(0x80).into())
+            (
+                input.placeholder.clone(),
+                match surface {
+                    Surface::Glass => ink(0x80),
+                    Surface::Charcoal => white(0x8c),
+                }
+                .into(),
+            )
         } else {
             (content, style.color)
         };
@@ -523,7 +533,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    gpui::rgb(INK),
+                    surface.text(),
                 )),
             )
         } else {
@@ -539,7 +549,10 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    ink(0x2e),
+                    match surface {
+                        Surface::Glass => ink(0x2e),
+                        Surface::Charcoal => white(0x40),
+                    },
                 )),
                 None,
             )
@@ -596,6 +609,7 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        let surface = self.surface;
         div()
             .id(self.label.clone())
             .role(Role::TextInput)
@@ -632,14 +646,22 @@ impl Render for TextInput {
             .rounded(px(10.))
             .border_1()
             .text_size(px(14.))
-            .text_color(gpui::rgb(INK))
-            .border_color(if focused { ink(0x8c) } else { ink(0x1f) })
-            .bg(white(if focused { 0xf7 } else { 0xb3 }))
+            .text_color(surface.text())
+            .map(|field| match (surface, focused) {
+                (Surface::Glass, true) => field.border_color(ink(0x8c)).bg(white(0xf7)),
+                (Surface::Glass, false) => field.border_color(ink(0x1f)).bg(white(0xb3)),
+                (Surface::Charcoal, true) => field.border_color(white(0x99)).bg(white(0x1a)),
+                (Surface::Charcoal, false) => field
+                    .border_color(white(0x24))
+                    .bg(white(0x0f))
+                    .hover(|style| style.border_color(white(0x3d)).bg(white(0x14))),
+            })
             .overflow_hidden()
-            .children(
-                self.leading
-                    .map(|code| glyph(code).text_size(px(13.)).text_color(ink(0x99))),
-            )
+            .children(self.leading.map(|code| {
+                glyph(code)
+                    .text_size(px(13.))
+                    .text_color(surface.tint(0x99))
+            }))
             .child(
                 div()
                     .flex_1()
