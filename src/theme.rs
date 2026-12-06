@@ -1,10 +1,68 @@
 use gpui::{prelude::*, *};
+use std::sync::OnceLock;
 
 pub const INK: u32 = 0x10151f;
 pub const CHARCOAL: u32 = 0x1e1f24;
-pub const CHARCOAL_TEXT: u32 = 0xeceef2;
+pub const TEXT: u32 = 0xeceef2;
 pub const ICONS: &str = "Segoe MDL2 Assets";
 pub const RADIUS: f32 = 12.;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tone {
+    Smoked,
+    Clear,
+}
+
+static TONE: OnceLock<Tone> = OnceLock::new();
+
+pub fn adopt(tone: Tone) {
+    let _ = TONE.set(tone);
+}
+
+fn clear_glass() -> bool {
+    TONE.get() == Some(&Tone::Clear)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    Bar,
+    Glass,
+}
+
+impl Surface {
+    fn clear(self) -> bool {
+        self == Self::Glass && clear_glass()
+    }
+
+    pub fn text(self) -> Rgba {
+        if self.clear() { rgb(INK) } else { rgb(TEXT) }
+    }
+
+    pub fn field(self, focused: bool) -> (Rgba, Rgba) {
+        match (self.clear(), focused) {
+            (true, true) => (ink(0x8c), white(0xf7)),
+            (true, false) => (ink(0x1f), white(0xb3)),
+            (false, true) => (white(0x99), white(0x1a)),
+            (false, false) => (white(0x24), white(0x0f)),
+        }
+    }
+
+    pub fn field_hover(self) -> (Rgba, Rgba) {
+        if self.clear() {
+            (ink(0x33), white(0xd9))
+        } else {
+            (white(0x3d), white(0x14))
+        }
+    }
+
+    pub fn fore(self, alpha: u8) -> Rgba {
+        if self.clear() {
+            ink(alpha)
+        } else {
+            white(alpha)
+        }
+    }
+}
 
 pub fn ink(alpha: u8) -> Rgba {
     rgba(INK << 8 | alpha as u32)
@@ -14,25 +72,35 @@ pub fn white(alpha: u8) -> Rgba {
     rgba(0xffffff00 | alpha as u32)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Surface {
-    Glass,
-    Charcoal,
+pub fn fore(alpha: u8) -> Rgba {
+    Surface::Glass.fore(alpha)
 }
 
-impl Surface {
-    pub fn text(self) -> Rgba {
-        match self {
-            Surface::Glass => rgb(INK),
-            Surface::Charcoal => rgb(CHARCOAL_TEXT),
-        }
-    }
+pub fn text() -> Rgba {
+    Surface::Glass.text()
+}
 
-    pub fn tint(self, alpha: u8) -> Rgba {
-        match self {
-            Surface::Glass => ink(alpha),
-            Surface::Charcoal => white(alpha),
-        }
+pub fn inverse() -> Rgba {
+    if clear_glass() {
+        white(0xff)
+    } else {
+        rgb(CHARCOAL)
+    }
+}
+
+pub fn hover_fill() -> Rgba {
+    white(if clear_glass() { 0x66 } else { 0x14 })
+}
+
+pub fn selected_fill() -> Rgba {
+    white(if clear_glass() { 0x99 } else { 0x1f })
+}
+
+pub fn plate() -> Rgba {
+    if clear_glass() {
+        white(0x99)
+    } else {
+        ink(0x9e)
     }
 }
 
@@ -41,36 +109,30 @@ pub fn charcoal_bar() -> Div {
         .flex_none()
         .bg(rgb(CHARCOAL))
         .border_color(rgb(0x34363d))
-        .text_color(Surface::Charcoal.text())
+        .text_color(rgb(TEXT))
 }
 
-fn focus_ring() -> Vec<BoxShadow> {
+fn ring(color: Rgba, inset: bool) -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: white(0xe6).into(),
+        color: color.into(),
         offset: point(px(0.), px(0.)),
         blur_radius: px(0.),
         spread_radius: px(2.),
-        inset: false,
-    }]
-}
-
-pub fn lift() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: ink(0x1f).into(),
-        offset: point(px(0.), px(10.)),
-        blur_radius: px(30.),
-        spread_radius: px(-6.),
-        inset: false,
+        inset,
     }]
 }
 
 pub fn inset_ring() -> Vec<BoxShadow> {
+    ring(fore(0xd9), true)
+}
+
+pub fn lift() -> Vec<BoxShadow> {
     vec![BoxShadow {
-        color: ink(0xd9).into(),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: true,
+        color: ink(0x3d).into(),
+        offset: point(px(0.), px(10.)),
+        blur_radius: px(30.),
+        spread_radius: px(-6.),
+        inset: false,
     }]
 }
 
@@ -95,12 +157,8 @@ pub fn muted(text: impl Into<SharedString>) -> Div {
     div()
         .min_w_0()
         .text_size(px(12.5))
-        .text_color(ink(0xa6))
+        .opacity(0.8)
         .child(text.into())
-}
-
-pub fn glass(alpha: u8) -> Div {
-    div().bg(white(alpha)).border_1().border_color(white(0xc7))
 }
 
 fn control(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
@@ -122,21 +180,22 @@ fn control(id: impl Into<ElementId>, label: SharedString) -> Stateful<Div> {
 }
 
 fn secondary(control: Stateful<Div>, surface: Surface) -> Stateful<Div> {
-    match surface {
-        Surface::Glass => control
+    if surface.clear() {
+        control
             .bg(white(0xa6))
             .border_color(ink(0x1f))
             .text_color(rgb(INK))
             .hover(|style| style.bg(white(0xe6)))
             .active(|style| style.bg(white(0xf7)))
-            .focus_visible(|style| style.border_2().border_color(ink(0xe6))),
-        Surface::Charcoal => control
-            .bg(white(0x0f))
-            .border_color(white(0x1a))
-            .text_color(rgb(CHARCOAL_TEXT))
-            .hover(|style| style.bg(white(0x1f)).border_color(white(0x2e)))
-            .active(|style| style.bg(white(0x2e)))
-            .focus_visible(|style| style.border_2().border_color(white(0xd9))),
+            .focus_visible(|style| style.border_2().border_color(ink(0xe6)))
+    } else {
+        control
+            .bg(white(0x12))
+            .border_color(white(0x1f))
+            .text_color(rgb(TEXT))
+            .hover(|style| style.bg(white(0x21)).border_color(white(0x33)))
+            .active(|style| style.bg(white(0x30)))
+            .focus_visible(|style| style.border_2().border_color(white(0xe6)))
     }
 }
 
@@ -166,23 +225,22 @@ pub fn primary(
 ) -> Stateful<Div> {
     let caption = caption.into();
     let control = control(id, caption.clone()).child(caption);
-    match (surface, enabled) {
-        (Surface::Glass, true) => control
+    match (enabled, surface.clear()) {
+        (true, true) => control
             .bg(rgb(INK))
             .border_color(rgb(INK))
-            .text_color(rgb(0xffffff))
-            .hover(|style| style.bg(rgb(0x283041)))
-            .active(|style| style.bg(rgb(0x3a4356)))
-            .focus_visible(|style| style.border_2().border_color(ink(0xe6))),
-        (Surface::Glass, false) => control
-            .bg(ink(0x24))
-            .border_color(ink(0x0f))
-            .text_color(ink(0x80))
-            .cursor_default()
-            .focus_visible(|style| style.border_2().border_color(ink(0xe6))),
-        (Surface::Charcoal, true) => control
-            .bg(rgb(CHARCOAL_TEXT))
-            .border_color(rgb(CHARCOAL_TEXT))
+            .text_color(white(0xff))
+            .hover(|style| style.bg(rgb(0x283041)).border_color(rgb(0x283041)))
+            .active(|style| style.bg(rgb(0x3a4356)).border_color(rgb(0x3a4356)))
+            .focus_visible(|style| {
+                style
+                    .border_2()
+                    .border_color(white(0xf2))
+                    .shadow(ring(ink(0xe6), false))
+            }),
+        (true, false) => control
+            .bg(rgb(TEXT))
+            .border_color(rgb(TEXT))
             .text_color(rgb(CHARCOAL))
             .hover(|style| style.bg(rgb(0xffffff)).border_color(rgb(0xffffff)))
             .active(|style| style.bg(rgb(0xd3d6dd)).border_color(rgb(0xd3d6dd)))
@@ -190,14 +248,14 @@ pub fn primary(
                 style
                     .border_2()
                     .border_color(rgb(CHARCOAL))
-                    .shadow(focus_ring())
+                    .shadow(ring(white(0xe6), false))
             }),
-        (Surface::Charcoal, false) => control
-            .bg(white(0x0f))
-            .border_color(white(0x14))
-            .text_color(white(0x6b))
+        (false, _) => control
+            .bg(surface.fore(0x0f))
+            .border_color(surface.fore(0x14))
+            .text_color(surface.fore(0x6b))
             .cursor_default()
-            .focus_visible(|style| style.border_2().border_color(white(0x8c))),
+            .focus_visible(move |style| style.border_2().border_color(surface.fore(0x8c))),
     }
 }
 
@@ -221,6 +279,7 @@ pub fn segment(
 ) -> Stateful<Div> {
     let caption = caption.into();
     let label = format!("{caption}, {count}");
+    let clear = clear_glass();
     let segment = row()
         .id(id)
         .role(Role::Tab)
@@ -235,34 +294,44 @@ pub fn segment(
         .cursor_pointer()
         .border_1()
         .border_color(white(0x00))
-        .focus_visible(|style| style.border_2().border_color(ink(0xe6)))
         .child(caption)
         .child(
             div()
                 .text_size(px(12.))
-                .text_color(ink(if selected { 0x99 } else { 0x80 }))
+                .text_color(if selected { ink(0x99) } else { fore(0x99) })
                 .child(count.to_string()),
         );
     if selected {
         segment
-            .bg(white(0xf7))
+            .bg(white(if clear { 0xf7 } else { 0xf2 }))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(INK))
-            .shadow(vec![BoxShadow {
-                color: ink(0x1a).into(),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(3.),
-                spread_radius: px(0.),
-                inset: false,
-            }])
+            .text_color(rgb(if clear { INK } else { CHARCOAL }))
+            .focus_visible(move |style| {
+                if clear {
+                    style.border_2().border_color(ink(0xe6))
+                } else {
+                    style
+                        .border_2()
+                        .border_color(rgb(CHARCOAL))
+                        .shadow(ring(white(0xe6), false))
+                }
+            })
     } else {
         segment
-            .text_color(ink(0xb3))
-            .hover(|style| style.bg(white(0x73)))
+            .text_color(fore(if clear { 0xc2 } else { 0xd1 }))
+            .hover(|style| style.bg(hover_fill()))
+            .focus_visible(|style| style.border_2().border_color(fore(0xe6)))
     }
 }
 
 pub fn switch(on: bool) -> Div {
+    let knob = div().size(px(18.)).rounded_full().shadow(vec![BoxShadow {
+        color: ink(0x4d).into(),
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(2.),
+        spread_radius: px(0.),
+        inset: false,
+    }]);
     let track = div()
         .flex_none()
         .flex()
@@ -270,23 +339,16 @@ pub fn switch(on: bool) -> Div {
         .w(px(40.))
         .h(px(22.))
         .p(px(2.))
-        .rounded_full()
-        .child(
-            div()
-                .size(px(18.))
-                .rounded_full()
-                .bg(rgb(0xffffff))
-                .shadow(vec![BoxShadow {
-                    color: ink(0x33).into(),
-                    offset: point(px(0.), px(1.)),
-                    blur_radius: px(2.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }]),
-        );
-    if on {
-        track.bg(rgb(INK)).justify_end()
-    } else {
-        track.bg(ink(0x2e)).justify_start()
+        .rounded_full();
+    match (on, clear_glass()) {
+        (true, _) => track.bg(text()).justify_end().child(knob.bg(inverse())),
+        (false, true) => track
+            .bg(ink(0x2e))
+            .justify_start()
+            .child(knob.bg(white(0xff))),
+        (false, false) => track
+            .bg(white(0x29))
+            .justify_start()
+            .child(knob.bg(white(0xd9))),
     }
 }

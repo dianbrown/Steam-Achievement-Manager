@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::{charcoal_bar, inset_ring, segment, switch};
+use crate::theme::{charcoal_bar, inset_ring, lift, segment, switch};
 
 const ROW_HEIGHT: f32 = 64.;
 
@@ -11,17 +11,17 @@ fn disc(value: &Value) -> Div {
         .justify_center();
     match value {
         Value::Achievement(true) => base
-            .bg(rgb(INK))
-            .text_color(white(0xff))
+            .bg(text())
+            .text_color(inverse())
             .child(glyph("\u{e73e}").text_size(px(13.))),
         Value::Achievement(false) => base
             .border_1()
-            .border_color(ink(0x38))
-            .text_color(ink(0x8c))
+            .border_color(fore(0x52))
+            .text_color(fore(0xa6))
             .child(glyph("\u{e72e}").text_size(px(12.))),
         _ => base
-            .bg(ink(0x14))
-            .text_color(ink(0xb3))
+            .bg(fore(0x17))
+            .text_color(fore(0xc2))
             .child(glyph("\u{e8ef}").text_size(px(13.))),
     }
 }
@@ -32,11 +32,12 @@ fn pill(text: &'static str) -> Div {
         .h(px(22.))
         .px(px(9.))
         .rounded_full()
+        .bg(fore(0x17))
         .border_1()
-        .border_color(ink(0x47))
+        .border_color(fore(0x5c))
         .text_size(px(11.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(ink(0xd9))
+        .text_color(fore(0xf2))
         .child(text)
 }
 
@@ -69,7 +70,7 @@ impl Manager {
             .rounded(px(16.));
         match &self.artwork {
             Artwork::Absent => None,
-            Artwork::Loading => Some(frame.bg(white(0x2e))),
+            Artwork::Loading => Some(frame.bg(white(0x14))),
             Artwork::Shown(hero) => Some(
                 frame
                     .shadow(lift())
@@ -89,15 +90,7 @@ impl Manager {
                             .w(relative(0.3))
                             .h(height - px(32.))
                             .object_fit(ObjectFit::Contain)
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(16.))
-                            .border_1()
-                            .border_color(white(0x59)),
-                    ),
+                    })),
             ),
         }
     }
@@ -118,7 +111,7 @@ impl Manager {
                 .p(px(3.))
                 .gap_1()
                 .rounded(px(12.))
-                .bg(ink(0x0f))
+                .bg(fore(0x0f))
                 .children(
                     [
                         (
@@ -163,16 +156,16 @@ impl Manager {
                 })));
             }
         }
-        let panel = glass(0xa6)
+        let panel = self
+            .panes
+            .pane(18., Veil::Panel)
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .rounded(px(18.))
-            .shadow(lift())
             .overflow_hidden()
             .child(header)
-            .child(div().flex_none().h(px(1.)).mx(px(12.)).bg(ink(0x14)));
+            .child(div().flex_none().h(px(1.)).mx(px(12.)).bg(fore(0x17)));
         let list = stack()
             .id("entries-list")
             .flex_1()
@@ -207,7 +200,11 @@ impl Manager {
                     }
                 }))
             });
-            return panel.child(list.child(notice(title, detail, retry)));
+            return panel.child(
+                list.items_center()
+                    .justify_center()
+                    .child(notice(title, detail, retry)),
+            );
         }
         panel.child(
             list.child(
@@ -266,13 +263,13 @@ impl Manager {
             .aria_selected(selected)
             .when(selected, |item| {
                 item.aria_active_descendant()
-                    .bg(white(0x99))
+                    .bg(selected_fill())
                     .shadow(inset_ring())
             });
         if !entry.protected {
             item = item
                 .cursor_pointer()
-                .hover(|style| style.bg(white(0x73)))
+                .hover(|style| style.bg(hover_fill()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.cursor = position;
                     this.activate(index, window, cx);
@@ -287,7 +284,7 @@ impl Manager {
                     row()
                         .gap_1()
                         .text_size(px(12.5))
-                        .text_color(ink(0x99))
+                        .text_color(fore(0xb3))
                         .child(glyph("\u{e72e}").text_size(px(11.)))
                         .child("Protected"),
                 )
@@ -306,7 +303,7 @@ impl Manager {
                         .child(stat.display()),
                 )
                 .when(!entry.protected, |trailing| {
-                    trailing.child(glyph("\u{e70f}").text_size(px(12.)).text_color(ink(0x80)))
+                    trailing.child(glyph("\u{e70f}").text_size(px(12.)).text_color(fore(0x99)))
                 }),
         };
         item.child(disc(value))
@@ -351,11 +348,11 @@ impl Manager {
                     .min_w_0()
                     .truncate()
                     .text_size(px(13.))
-                    .text_color(Surface::Charcoal.tint(0xbf))
+                    .text_color(white(0xbf))
                     .child(status),
             )
             .child(
-                primary("save", "Save changes", ready, Surface::Charcoal)
+                primary("save", "Save changes", ready, Surface::Bar)
                     .aria_keyshortcuts("Control+S")
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )

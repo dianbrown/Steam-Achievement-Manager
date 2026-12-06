@@ -6,15 +6,17 @@ mod covers;
 mod fetch;
 mod input;
 mod library;
+mod look;
 mod theme;
 mod view;
 
-use backdrop::Backdrop;
+use backdrop::{Backdrop, Field, Panes};
 use backend::{Change, Entry, Value};
 use covers::{Cover, Covers, Hero};
 use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
+use look::Look;
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -159,7 +161,7 @@ struct Manager {
     load_failed: bool,
     visible: Vec<usize>,
     search_term: String,
-    backdrop: Backdrop,
+    panes: Panes,
     covers: Covers,
     artwork: Artwork,
     list_focus: FocusHandle,
@@ -172,11 +174,16 @@ struct Manager {
 }
 
 impl Manager {
-    fn new(startup: JoinHandle<Discovery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        startup: JoinHandle<Discovery>,
+        panes: Panes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             let mut field = TextInput::new("Search", "Search by name or App ID", cx);
             field.leading = Some("\u{e721}");
-            field.surface = theme::Surface::Charcoal;
+            field.surface = theme::Surface::Bar;
             field
         });
         let stat = cx.new(|cx| TextInput::new("Statistic value", "Value", cx));
@@ -236,7 +243,7 @@ impl Manager {
             load_failed: false,
             visible: vec![],
             search_term: String::new(),
-            backdrop: Backdrop::new(),
+            panes,
             covers: Covers::default(),
             artwork: Artwork::Absent,
             list_focus: cx.focus_handle().tab_stop(true),
@@ -631,6 +638,9 @@ fn main() {
     let window_size = size(px(1040.), px(730.));
     let first_screen = view::tiles_on_screen(window_size);
     let startup = thread::spawn(move || Discovery::run(first_screen));
+    let look = Look::chosen();
+    theme::adopt(look.palette().glass.tone);
+    let field = thread::spawn(move || Field::new(look));
     gpui_platform::application().run(move |cx| {
         input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {
@@ -651,7 +661,12 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Manager::new(startup, window, cx)),
+            |window, cx| {
+                let panes = Panes::default();
+                let manager = cx.new(|cx| Manager::new(startup, panes.clone(), window, cx));
+                let field = field.join().expect("backdrop field");
+                cx.new(|cx| Backdrop::new(field, panes, manager.into(), window, cx))
+            },
         )
         .expect("Open SAM window");
         cx.activate(true);

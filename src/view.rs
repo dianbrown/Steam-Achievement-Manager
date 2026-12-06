@@ -1,7 +1,10 @@
 use super::*;
-use crate::theme::{
-    INK, Surface, button, charcoal_bar, glass, glyph, glyph_button, icon_button, ink, lift, muted,
-    primary, row, stack, white,
+use crate::{
+    backdrop::Veil,
+    theme::{
+        Surface, button, charcoal_bar, fore, glyph, glyph_button, hover_fill, icon_button, ink,
+        inverse, muted, plate, primary, row, selected_fill, stack, text, white,
+    },
 };
 
 mod editor;
@@ -35,7 +38,6 @@ fn window_controls(window: &Window) -> impl Iterator<Item = Stateful<Div>> {
             .h_full()
             .flex_none()
             .justify_center()
-            .text_color(Surface::Charcoal.text())
             .hover(move |style| {
                 if id == "close" {
                     style.bg(rgb(0xc42b1c)).text_color(white(0xff))
@@ -66,27 +68,21 @@ pub(super) fn notice(
     detail: Option<SharedString>,
     action: Option<Stateful<Div>>,
 ) -> Div {
-    row().flex_1().justify_center().p_6().child(
-        glass(0xbf)
-            .w(px(400.))
-            .max_w_full()
-            .p(px(28.))
-            .rounded(px(20.))
-            .shadow(lift())
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .text_center()
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.into()),
-            )
-            .children(detail.map(|detail| muted(detail).text_size(px(13.5))))
-            .children(action.map(|action| div().mt_2().child(action))),
-    )
+    stack()
+        .w(px(400.))
+        .max_w_full()
+        .p(px(28.))
+        .items_center()
+        .gap_2()
+        .text_center()
+        .child(
+            div()
+                .text_size(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
+        .children(detail.map(|detail| muted(detail).text_size(px(13.5))))
+        .children(action.map(|action| div().mt_2().child(action)))
 }
 
 impl Manager {
@@ -123,7 +119,7 @@ impl Manager {
                             "open",
                             format!("Open App {id}"),
                             self.busy.is_none(),
-                            Surface::Charcoal,
+                            Surface::Bar,
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_search(cx);
@@ -134,21 +130,17 @@ impl Manager {
                     }))
                     .child(drag_region().flex_1())
                     .when(!self.games.is_empty(), |bar| {
-                        bar.child(
-                            drag_region()
-                                .flex_none()
-                                .child(muted(count).text_color(Surface::Charcoal.tint(0xa6))),
-                        )
+                        bar.child(drag_region().flex_none().child(muted(count)))
                     })
                     .child(
-                        icon_button("refresh", "\u{e72c}", "Refresh library", Surface::Charcoal)
+                        icon_button("refresh", "\u{e72c}", "Refresh library", Surface::Bar)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
                     .child(div().w(px(2.)))
             }
             (Some(editor), false) => bar
                 .child(
-                    glyph_button("library", "\u{e72b}", "Library", Surface::Charcoal)
+                    glyph_button("library", "\u{e72b}", "Library", Surface::Bar)
                         .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                 )
                 .child(
@@ -165,11 +157,7 @@ impl Manager {
                                 .child(editor.game.name.clone()),
                         )
                         .when(f32::from(window.viewport_size().width) >= 860., |title| {
-                            title.child(
-                                muted(format!("App {}", editor.game.id))
-                                    .flex_none()
-                                    .text_color(Surface::Charcoal.tint(0xa6)),
-                            )
+                            title.child(muted(format!("App {}", editor.game.id)).flex_none())
                         }),
                 )
                 .child(
@@ -284,15 +272,15 @@ impl Manager {
     fn dialog_view(&self, dialog: Dialog, cx: &mut Context<Self>) -> Div {
         let cancel = button("cancel", "Cancel")
             .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)));
-        let mut card = glass(0xeb)
+        let mut card = self
+            .panes
+            .pane(20., Veil::Dialog)
             .w(px(440.))
             .max_w_full()
             .flex()
             .flex_col()
             .gap_3()
-            .p(px(28.))
-            .rounded(px(20.))
-            .shadow(lift());
+            .p(px(28.));
         let confirm = match dialog {
             Dialog::Stat(index) => {
                 let entry = &self
@@ -352,7 +340,7 @@ impl Manager {
                 ))
             }
         };
-        row().flex_1().justify_center().p_6().bg(ink(0x1f)).child(
+        row().flex_1().justify_center().p_6().bg(ink(0x47)).child(
             card.id("dialog")
                 .track_focus(&self.dialog_focus)
                 .role(Role::Dialog)
@@ -370,6 +358,7 @@ impl Manager {
 
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panes.clear();
         let content = if let Some(dialog) = self.dialog {
             self.dialog_view(dialog, cx).into_any_element()
         } else if self.editor.is_some() {
@@ -380,12 +369,10 @@ impl Render for Manager {
         div()
             .relative()
             .size_full()
-            .bg(rgb(0x6f87ab))
             .font_family("Segoe UI")
             .text_size(px(14.))
-            .text_color(rgb(INK))
+            .text_color(text())
             .on_key_down(cx.listener(Self::on_key))
-            .child(self.backdrop.layer())
             .child(
                 stack()
                     .relative()

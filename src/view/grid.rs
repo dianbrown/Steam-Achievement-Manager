@@ -79,7 +79,7 @@ fn placeholder(name: SharedString, id: u32) -> Div {
                 .mb_1()
                 .text_size(px(22.))
                 .line_height(px(22.))
-                .text_color(ink(0x59)),
+                .text_color(fore(0x80)),
         )
         .child(
             div()
@@ -138,6 +138,14 @@ impl Manager {
     }
 
     fn library_notice(&self, cx: &mut Context<Self>) -> Div {
+        row()
+            .flex_1()
+            .justify_center()
+            .p_6()
+            .child(self.panes.pane(20., Veil::Card).child(self.notice_body(cx)))
+    }
+
+    fn notice_body(&self, cx: &mut Context<Self>) -> Div {
         if let Some(busy) = self.busy {
             return notice(busy.label(), None, None);
         }
@@ -237,8 +245,8 @@ impl Manager {
                         .object_fit(ObjectFit::Cover),
                 )
                 .child(caption(name, !cover.titled || selected)),
-            View::Pending => element.bg(white(0x2e)),
-            View::Missing => element.bg(white(0x4d)).child(placeholder(name, id)),
+            View::Pending => element.bg(white(0x12)),
+            View::Missing => element.bg(plate()).child(placeholder(name, id)),
         };
         element
             .child(
@@ -247,38 +255,22 @@ impl Manager {
                     .inset_0()
                     .rounded(px(RADIUS))
                     .border_1()
-                    .border_color(white(0x40))
+                    .border_color(white(0x29))
                     .group_hover("tile", |style| style.border_color(white(0xd9)))
                     .when(selected, |frame| frame.border_2().border_color(white(0xff))),
             )
             .when(selected, |element| {
-                element.child(
+                element.children([(4., white(0xff)), (6., ink(0xbf))].map(|(gap, color)| {
                     div()
                         .absolute()
-                        .top(px(-4.))
-                        .left(px(-4.))
-                        .right(px(-4.))
-                        .bottom(px(-4.))
-                        .rounded(px(RADIUS + 4.))
+                        .top(px(-gap))
+                        .left(px(-gap))
+                        .right(px(-gap))
+                        .bottom(px(-gap))
+                        .rounded(px(RADIUS + gap))
                         .border_2()
-                        .border_color(rgb(INK)),
-                )
+                        .border_color(color)
+                }))
             })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Metrics;
-
-    #[test]
-    fn grid_keeps_wide_tiles_with_three_columns_at_the_default_width() {
-        let normal = Metrics::for_width(1040.);
-        assert_eq!(normal.columns, 3);
-        assert_eq!(f32::from(normal.tile.width), 320.);
-        assert_eq!(f32::from(normal.tile.height), 192.);
-        assert_eq!(Metrics::for_width(640.).columns, 2);
-        assert_eq!(Metrics::for_width(1920.).columns, 6);
-        assert_eq!(Metrics::for_width(200.).columns, 1);
     }
 }

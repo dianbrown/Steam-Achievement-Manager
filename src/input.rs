@@ -1,4 +1,4 @@
-use crate::theme::{Surface, glyph, ink, white};
+use crate::theme::{Surface, glyph};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
@@ -475,14 +475,7 @@ impl Element for TextElement {
         let style = window.text_style();
         let surface = input.surface;
         let (display_text, text_color) = if content.is_empty() {
-            (
-                input.placeholder.clone(),
-                match surface {
-                    Surface::Glass => ink(0x80),
-                    Surface::Charcoal => white(0x8c),
-                }
-                .into(),
-            )
+            (input.placeholder.clone(), surface.fore(0x8c).into())
         } else {
             (content, style.color)
         };
@@ -549,10 +542,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    match surface {
-                        Surface::Glass => ink(0x2e),
-                        Surface::Charcoal => white(0x40),
-                    },
+                    surface.fore(0x40),
                 )),
                 None,
             )
@@ -610,6 +600,7 @@ impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
         let surface = self.surface;
+        let (border, fill) = surface.field(focused);
         div()
             .id(self.label.clone())
             .role(Role::TextInput)
@@ -647,20 +638,19 @@ impl Render for TextInput {
             .border_1()
             .text_size(px(14.))
             .text_color(surface.text())
-            .map(|field| match (surface, focused) {
-                (Surface::Glass, true) => field.border_color(ink(0x8c)).bg(white(0xf7)),
-                (Surface::Glass, false) => field.border_color(ink(0x1f)).bg(white(0xb3)),
-                (Surface::Charcoal, true) => field.border_color(white(0x99)).bg(white(0x1a)),
-                (Surface::Charcoal, false) => field
-                    .border_color(white(0x24))
-                    .bg(white(0x0f))
-                    .hover(|style| style.border_color(white(0x3d)).bg(white(0x14))),
+            .border_color(border)
+            .bg(fill)
+            .when(!focused, |field| {
+                field.hover(move |style| {
+                    let (border, fill) = surface.field_hover();
+                    style.border_color(border).bg(fill)
+                })
             })
             .overflow_hidden()
             .children(self.leading.map(|code| {
                 glyph(code)
                     .text_size(px(13.))
-                    .text_color(surface.tint(0x99))
+                    .text_color(surface.fore(0x99))
             }))
             .child(
                 div()
