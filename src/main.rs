@@ -637,7 +637,7 @@ impl Manager {
 }
 
 fn main() {
-    if let Some(app) = sam_steam::game_from_args(std::env::args_os()) {
+    if let Some(app) = sal_steam::game_from_args(std::env::args_os()) {
         backend::worker(app);
         return;
     }
@@ -645,9 +645,9 @@ fn main() {
     let first_screen = view::tiles_on_screen(window_size);
     let data = Data::chosen();
     let title = if data.is_fixture() {
-        "Steam Achievement Manager (preview fixture)"
+        "Steam Achievements Lab (preview fixture)"
     } else {
-        "Steam Achievement Manager"
+        "Steam Achievements Lab"
     };
     let startup = {
         let data = data.clone();
@@ -681,7 +681,7 @@ fn main() {
                 cx.new(|cx| Backdrop::new(field, panes, manager, window, cx))
             },
         )
-        .expect("Open SAM window");
+        .expect("Open SAL window");
         cx.activate(true);
     });
 }

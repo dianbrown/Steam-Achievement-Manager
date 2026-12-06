@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release-windows:
     runs-on: windows-latest
@@ -35,6 +39,9 @@ jobs:
             exit 1
           }
 
+      - name: Verify tag matches package version
+        run: python tools/package_release.py --check-tag "$env:GITHUB_REF_NAME"
+
       - name: Lint no-comments
         run: |
           python tools/check_no_comments.py --self-test
@@ -59,17 +66,49 @@ jobs:
         run: cargo test --locked --workspace --all-targets
 
       - name: Build release binary
-        run: cargo build --locked --release --bin sam
+        run: cargo build --locked --release --bin sal
 
-      - name: Package sam.exe
+      - name: Install Inno Setup
+        run: |
+          $compiler = ./tools/install_inno_setup.ps1 -Destination "$env:RUNNER_TEMP/inno-setup"
+          "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Package sal.exe and installer
         run: |
           python tools/package_release.py --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./tools/check_runtime.ps1 target/release/sam.exe
-          python tools/package_release.py --source target/release/sam.exe --out dist
+          ./tools/check_runtime.ps1 target/release/sal.exe
+          python tools/package_release.py --source target/release/sal.exe --out dist
+
+      - name: Test installer
+        run: ./tools/test_installer.ps1 -Installer dist/SAL-Setup-x64.exe -Executable dist/sal.exe -InstallRoot "$env:RUNNER_TEMP/sal-install-test" -DesktopShortcut
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$env:GITHUB_REF_NAME" dist/sam.exe --verify-tag --title "$env:GITHUB_REF_NAME" --generate-notes
+          $ErrorActionPreference = 'Continue'
+          $assets = @('dist/sal.exe', 'dist/SAL-Setup-x64.exe')
+          for ($attempt = 1; $true; $attempt++) {
+            gh release view $env:TAG --json tagName 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $env:TAG @assets --clobber
+            } else {
+              gh release create $env:TAG @assets --verify-tag --title $env:TAG --generate-notes
+            }
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -ge 4) {
+              Write-Error "Publishing $env:TAG failed after $attempt attempts."
+              exit 1
+            }
+            Start-Sleep -Seconds (15 * $attempt)
+          }
+          $published = @(gh release view $env:TAG --json assets --jq '.assets[].name')
+          foreach ($name in 'sal.exe', 'SAL-Setup-x64.exe') {
+            if ($published -notcontains $name) {
+              Write-Error "Release $env:TAG is missing $name."
+              exit 1
+            }
+          }
+          Write-Output "Release $env:TAG publishes $($published -join ', ')."

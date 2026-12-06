@@ -115,9 +115,9 @@ mod tests {
 
     #[test]
     fn steam_is_the_default_and_a_fixture_never_reaches_it() {
-        assert!(!Data::parse(args(&["sam"])).is_fixture());
-        assert!(!Data::parse(args(&["sam", "--fixture="])).is_fixture());
-        let root = env::temp_dir().join(format!("sam-fixture-{}", std::process::id()));
+        assert!(!Data::parse(args(&["sal"])).is_fixture());
+        assert!(!Data::parse(args(&["sal", "--fixture="])).is_fixture());
+        let root = env::temp_dir().join(format!("sal-fixture-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(
             root.join(FIXTURE_FILE),
@@ -128,8 +128,8 @@ mod tests {
         let flag = format!("--fixture={}", root.display());
         let spaced = root.display().to_string();
         for data in [
-            Data::parse(args(&["sam", &flag])),
-            Data::parse(args(&["sam", "--fixture", &spaced])),
+            Data::parse(args(&["sal", &flag])),
+            Data::parse(args(&["sal", "--fixture", &spaced])),
         ] {
             assert!(data.is_fixture());
             let (games, cache) = data.games();
@@ -146,7 +146,7 @@ mod tests {
             assert!(data.save(7, 1, vec![change]).is_err());
         }
         fs::remove_dir_all(&root).unwrap();
-        let broken = Data::parse(args(&["sam", "--fixture", "Z:/missing/sam"]));
+        let broken = Data::parse(args(&["sal", "--fixture", "Z:/missing/sal"]));
         assert!(broken.games().0.is_err());
     }
 }

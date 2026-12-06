@@ -289,7 +289,7 @@ fn local_art(root: &Path, app: u32) -> Art {
 fn download_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA").map(|dir| {
         PathBuf::from(dir)
-            .join("Steam Achievement Manager")
+            .join("Steam Achievements Lab")
             .join("covers")
     })
 }
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn local_lookup_reads_hashed_and_legacy_cache_layouts() {
-        let root = env::temp_dir().join(format!("sam-covers-{}", std::process::id()));
+        let root = env::temp_dir().join(format!("sal-covers-{}", std::process::id()));
         let cache = root.join("appcache/librarycache");
         fs::create_dir_all(cache.join("7/abc123")).unwrap();
         fs::write(cache.join("7/abc123/library_hero.jpg"), b"hero").unwrap();

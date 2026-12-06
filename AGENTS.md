@@ -1,6 +1,6 @@
 # Agent instructions
 
-This repository contains the Windows-only Rust GPUI implementation of Steam Achievement Manager. The release artifact is one standalone Windows executable named `sam.exe`.
+This repository contains the Windows-only Rust GPUI implementation of Steam Achievements Lab. Releases include the standalone `sal.exe` and a Windows installer.
 
 ## Hard rules
 
@@ -15,7 +15,7 @@ This repository contains the Windows-only Rust GPUI implementation of Steam Achi
 
 - Show the game library and its search results as a responsive grid of landscape Steam artwork. Use modestly rounded corners, consistent gaps and a full-tile click target.
 - Use Dream Screen V2 throughout the application. Keep its moving halftone pattern visible between tiles and through the glass panels. Preserve the colors and contrast of the original game artwork.
-- Use neutral text for titles, controls, status and the SAM wordmark. Omit eyebrow text, decorative category labels and redundant headings.
+- Use neutral text for titles, controls, status and the SAL wordmark. Omit eyebrow text, decorative category labels and redundant headings.
 - Carry the glass surfaces, spacing and typography through the editor and dialogs. Keep focus, selection and pending edits legible with keyboard or mouse.
 
 ## Local verification
@@ -28,7 +28,8 @@ python tools/check_no_comments.py
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
-cargo build --locked --release --bin sam
+cargo build --locked --release --bin sal
+$env:ISCC = ./tools/install_inno_setup.ps1
 python tools/package_release.py --self-test
 python tools/package_release.py --out dist
 ```

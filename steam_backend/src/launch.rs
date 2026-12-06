@@ -4,7 +4,7 @@ use std::process::Command;
 
 use crate::AppId;
 
-pub const GAME_ARG: &str = "--sam-game";
+pub const GAME_ARG: &str = "--sal-game";
 
 pub fn game_process(app: AppId) -> io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
@@ -33,7 +33,7 @@ mod tests {
     fn round_trips_the_game_argument() {
         let command = game_process(AppId(480)).unwrap();
         let passed: Vec<OsString> = command.get_args().map(OsString::from).collect();
-        let mut argv = args(&["sam.exe"]);
+        let mut argv = args(&["sal.exe"]);
         argv.extend(passed);
         assert_eq!(game_from_args(argv), Some(AppId(480)));
         let env: Vec<_> = command.get_envs().collect();
@@ -42,8 +42,8 @@ mod tests {
 
     #[test]
     fn ignores_missing_or_bad_ids() {
-        assert_eq!(game_from_args(args(&["sam.exe"])), None);
-        assert_eq!(game_from_args(args(&["sam.exe", GAME_ARG])), None);
-        assert_eq!(game_from_args(args(&["sam.exe", GAME_ARG, "abc"])), None);
+        assert_eq!(game_from_args(args(&["sal.exe"])), None);
+        assert_eq!(game_from_args(args(&["sal.exe", GAME_ARG])), None);
+        assert_eq!(game_from_args(args(&["sal.exe", GAME_ARG, "abc"])), None);
     }
 }

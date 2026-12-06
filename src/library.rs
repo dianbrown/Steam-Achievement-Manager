@@ -103,7 +103,7 @@ fn registry_path() -> Option<PathBuf> {
 fn steam_root(registered: Option<&Path>) -> Result<PathBuf, String> {
     let default = env::var_os("ProgramFiles(x86)").map(|dir| PathBuf::from(dir).join("Steam"));
     [
-        env::var_os("SAM_STEAM_DIR").map(PathBuf::from),
+        env::var_os("SAL_STEAM_DIR").map(PathBuf::from),
         registered.map(Path::to_owned),
         default,
     ]
@@ -348,7 +348,7 @@ fn discover_from(root: &Path, steam: Option<&dyn OwnershipSource>) -> Result<Vec
 
 pub fn steam_dir() -> Option<PathBuf> {
     steam_root(
-        sam_steam::steam_install_dir()
+        sal_steam::steam_install_dir()
             .or_else(registry_path)
             .as_deref(),
     )
@@ -356,7 +356,7 @@ pub fn steam_dir() -> Option<PathBuf> {
 }
 
 pub fn discover() -> Result<Vec<Game>, String> {
-    let registered = sam_steam::steam_install_dir().or_else(registry_path);
+    let registered = sal_steam::steam_install_dir().or_else(registry_path);
     let root = steam_root(registered.as_deref())?;
     let active = registered
         .as_deref()
@@ -578,7 +578,7 @@ mod tests {
     #[test]
     fn discovers_end_to_end_from_steam_directory_online_and_offline() {
         let unique = format!(
-            "sam_library_test_{}_{}",
+            "sal_library_test_{}_{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
