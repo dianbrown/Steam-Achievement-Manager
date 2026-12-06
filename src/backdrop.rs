@@ -20,6 +20,7 @@ const BAND: f32 = 1.75;
 const PITCHES: std::ops::RangeInclusive<u32> = 3..=16;
 const SCREEN_TILE: u32 = 240;
 const SCREEN_GAP: f32 = 0.9;
+const BLEED: u32 = 1;
 
 #[derive(Clone, Copy)]
 pub enum Veil {
@@ -76,10 +77,68 @@ impl Panes {
 #[derive(Clone)]
 pub struct Field {
     look: Look,
-    forms: Arc<[Arc<RenderImage>]>,
-    glints: [Arc<RenderImage>; 2],
-    grain: Arc<RenderImage>,
-    screens: Arc<[Arc<RenderImage>]>,
+    forms: Arc<[Sprite]>,
+    glints: [Sprite; 2],
+    grain: Sprite,
+    screens: Arc<[Sprite]>,
+}
+
+#[derive(Clone)]
+struct Sprite(Arc<RenderImage>);
+
+impl Sprite {
+    fn new(pixels: RgbaImage) -> Self {
+        Self(render(bordered(&pixels)))
+    }
+
+    fn texels(&self) -> Size<u32> {
+        self.0.size(0).map(|side| side.0 as u32 - 2 * BLEED)
+    }
+
+    fn paint(
+        &self,
+        window: &mut Window,
+        image: Bounds<Pixels>,
+        clip: Option<Bounds<Pixels>>,
+        corner: Pixels,
+    ) {
+        let (shown, source) = footprint(self.texels(), image, clip);
+        let _ = window.paint_image(
+            shown,
+            source,
+            Corners::all(corner),
+            self.0.clone(),
+            0,
+            false,
+        );
+    }
+}
+
+fn bordered(pixels: &RgbaImage) -> RgbaImage {
+    let (width, height) = pixels.dimensions();
+    let inside = |at: u32, side: u32| at.saturating_sub(BLEED).min(side - 1);
+    RgbaImage::from_fn(width + 2 * BLEED, height + 2 * BLEED, |x, y| {
+        *pixels.get_pixel(inside(x, width), inside(y, height))
+    })
+}
+
+fn footprint(
+    texels: Size<u32>,
+    image: Bounds<Pixels>,
+    clip: Option<Bounds<Pixels>>,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let margin = |side: Pixels, count: u32| side / count as f32 * BLEED as f32;
+    let (x, y) = (
+        margin(image.size.width, texels.width),
+        margin(image.size.height, texels.height),
+    );
+    let source = image.extend(Edges {
+        top: y,
+        right: x,
+        bottom: y,
+        left: x,
+    });
+    (clip.map_or(image, |clip| clip.intersect(&image)), source)
 }
 
 impl Field {
@@ -89,7 +148,7 @@ impl Field {
             let jobs: Vec<_> = palette
                 .forms
                 .iter()
-                .map(|form| scope.spawn(move || render(shade(form))))
+                .map(|form| scope.spawn(move || Sprite::new(shade(form))))
                 .collect();
             jobs.into_iter()
                 .map(|job| job.join().expect("backdrop form renders"))
@@ -98,12 +157,13 @@ impl Field {
         Self {
             look,
             forms,
-            glints: [1., 0.38]
-                .map(|strength| render(glint(palette.glass.glint, strength * palette.glass.shine))),
-            grain: render(grain(GRAIN)),
+            glints: [1., 0.38].map(|strength| {
+                Sprite::new(glint(palette.glass.glint, strength * palette.glass.shine))
+            }),
+            grain: Sprite::new(grain(GRAIN)),
             screens: match palette.finish {
                 Finish::Screen(screen) => PITCHES
-                    .map(|pitch| render(dot_screen(palette.base, screen.ink, pitch)))
+                    .map(|pitch| Sprite::new(dot_screen(palette.base, screen.ink, pitch)))
                     .collect(),
                 Finish::Grain | Finish::Native => Arc::new([]),
             },
@@ -112,19 +172,10 @@ impl Field {
 
     fn paint(&self, bounds: Bounds<Pixels>, clock: f32, panes: &[Pane], window: &mut Window) {
         let palette = self.look.palette();
-        let scale = f32::max(
-            f32::from(bounds.size.width) / CANVAS.0,
-            f32::from(bounds.size.height) / CANVAS.1,
-        );
-        let origin = bounds.center() - point(px(CANVAS.0 * scale / 2.), px(CANVAS.1 * scale / 2.));
-        let placed: Vec<Bounds<Pixels>> = palette
-            .forms
-            .iter()
-            .map(|form| place(form, clock, origin, scale))
-            .collect();
+        let placed = arrange(palette.forms, bounds, clock);
         window.paint_quad(fill(bounds, rgb(palette.base)));
         for (sprite, rect) in self.forms.iter().zip(&placed) {
-            layer(window, sprite, *rect, None, px(0.));
+            sprite.paint(window, *rect, None, px(0.));
         }
         if let Finish::Screen(screen) = palette.finish {
             let shade = |alpha: f32| rgba(palette.base << 8 | (alpha * 255.).round() as u32);
@@ -140,14 +191,17 @@ impl Field {
                 .round()
                 .clamp(*PITCHES.start() as f32, *PITCHES.end() as f32)
                 as u32;
-            let tile = &self.screens[(pitch - PITCHES.start()) as usize];
-            tiled(window, tile, bounds, screen_side(pitch));
+            tiled(
+                window,
+                &self.screens[(pitch - PITCHES.start()) as usize],
+                bounds,
+            );
         }
         for pane in panes {
             self.lens(*pane, &placed, window);
         }
         if palette.finish == Finish::Grain {
-            tiled(window, &self.grain, bounds, GRAIN);
+            tiled(window, &self.grain, bounds);
         }
     }
 
@@ -183,22 +237,18 @@ impl Field {
                     };
                     window.paint_quad(fill(area, rgb(palette.base)).corner_radii(corner));
                     for (sprite, image) in self.forms.iter().zip(&bent) {
-                        layer(window, sprite, *image, clip, corner);
+                        sprite.paint(window, *image, clip, corner);
                     }
                     window.paint_quad(fill(area, veil).corner_radii(corner));
                     for (sprite, image) in &glints {
-                        layer(window, sprite, *image, clip, corner);
+                        sprite.paint(window, *image, clip, corner);
                     }
                 });
             }
         }
     }
 
-    fn glints(
-        &self,
-        pane: Bounds<Pixels>,
-        band: usize,
-    ) -> Vec<(&Arc<RenderImage>, Bounds<Pixels>)> {
+    fn glints(&self, pane: Bounds<Pixels>, band: usize) -> Vec<(&Sprite, Bounds<Pixels>)> {
         let reach = |scale: f32| {
             size(
                 (pane.size.width * 0.42).min(px(300.)) * scale,
@@ -216,15 +266,14 @@ impl Field {
     }
 }
 
-fn tiled(window: &mut Window, sprite: &Arc<RenderImage>, bounds: Bounds<Pixels>, side: u32) {
-    let tile = px(side as f32 / window.scale_factor());
+fn tiled(window: &mut Window, sprite: &Sprite, bounds: Bounds<Pixels>) {
+    let tile = px(sprite.texels().width as f32 / window.scale_factor());
     let mut y = bounds.top();
     while y < bounds.bottom() {
         let mut x = bounds.left();
         while x < bounds.right() {
-            layer(
+            sprite.paint(
                 window,
-                sprite,
                 Bounds::new(point(x, y), size(tile, tile)),
                 None,
                 px(0.),
@@ -235,21 +284,16 @@ fn tiled(window: &mut Window, sprite: &Arc<RenderImage>, bounds: Bounds<Pixels>,
     }
 }
 
-fn layer(
-    window: &mut Window,
-    sprite: &Arc<RenderImage>,
-    image: Bounds<Pixels>,
-    clip: Option<Bounds<Pixels>>,
-    corner: Pixels,
-) {
-    let _ = window.paint_image(
-        clip.unwrap_or(image),
-        image,
-        Corners::all(corner),
-        sprite.clone(),
-        0,
-        false,
+fn arrange(forms: &[Form], bounds: Bounds<Pixels>, clock: f32) -> Vec<Bounds<Pixels>> {
+    let scale = f32::max(
+        f32::from(bounds.size.width) / CANVAS.0,
+        f32::from(bounds.size.height) / CANVAS.1,
     );
+    let origin = bounds.center() - point(px(CANVAS.0 * scale / 2.), px(CANVAS.1 * scale / 2.));
+    forms
+        .iter()
+        .map(|form| place(form, clock, origin, scale))
+        .collect()
 }
 
 fn place(form: &Form, clock: f32, origin: Point<Pixels>, scale: f32) -> Bounds<Pixels> {
@@ -712,10 +756,158 @@ fn grain(side: u32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::{
-        LIGHT_GRAIN, PITCHES, SCREEN_GAP, advances, curve, dot_screen, grain, lightness, photo,
-        screen_side, shade, softened,
+        BAND, BANDS, BLEED, Field, LIGHT_GRAIN, PITCHES, SCREEN_GAP, Sprite, advances, arrange,
+        bordered, curve, dot_screen, footprint, grain, lightness, photo, screen_side, shade,
+        softened, squeezed,
     };
     use crate::look::{Look, Motion, Photo, Shape};
+    use gpui::{Bounds, Pixels, point, px, size};
+
+    fn snap(logical: f32, scale: f32) -> f32 {
+        let device = logical * scale;
+        (device.abs() - 0.5).ceil().copysign(device)
+    }
+
+    fn reach(padded: u32, shown: [f32; 2], source: [f32; 2], scale: f32) -> Vec<(f32, f32)> {
+        let visible = [shown[0].max(source[0]), shown[1].min(source[1])];
+        if visible[1] <= visible[0] {
+            return vec![];
+        }
+        let [left, right] = [snap(visible[0], scale), snap(visible[1], scale)];
+        let span = source[1] - source[0];
+        let (origin, extent) = if visible == source {
+            (0., padded as f32)
+        } else {
+            let origin = (((visible[0] - source[0]) / span * padded as f32).round())
+                .clamp(0., padded as f32);
+            let extent = ((visible[1] - visible[0]) / span * padded as f32).round();
+            (origin, extent.min(padded as f32 - origin).max(0.))
+        };
+        (left as i32..right.max(left) as i32)
+            .map(|pixel| {
+                let at = pixel as f32 + 0.5;
+                (at, origin + (at - left) / (right - left) * extent)
+            })
+            .collect()
+    }
+
+    fn axes(bounds: Bounds<Pixels>) -> [[f32; 2]; 2] {
+        [
+            [bounds.left().into(), bounds.right().into()],
+            [bounds.top().into(), bounds.bottom().into()],
+        ]
+    }
+
+    fn assert_stays_inside(
+        sprite: &Sprite,
+        image: Bounds<Pixels>,
+        clip: Option<Bounds<Pixels>>,
+        scale: f32,
+    ) {
+        let texels = sprite.texels();
+        let (shown, source) = footprint(texels, image, clip);
+        for (axis, count) in [texels.width, texels.height].into_iter().enumerate() {
+            let padded = count + 2 * BLEED;
+            let samples = reach(padded, axes(shown)[axis], axes(source)[axis], scale);
+            for (device, texel) in samples {
+                let low = (texel - 0.5).floor();
+                let high = low + 1.;
+                let weight = texel - 0.5 - low;
+                let touched = [(low, 1. - weight), (high, weight)];
+                for (index, share) in touched {
+                    assert!(
+                        share < 1e-4 || (0. ..padded as f32).contains(&index),
+                        "axis {axis} at {scale}x reads texel {index} of {padded} at {share}"
+                    );
+                }
+                if clip.is_none() {
+                    let [start, end] = axes(image)[axis];
+                    let expected = (device / scale - start) / (end - start) * count as f32;
+                    let pixels_per_texel = (end - start) * scale / count as f32;
+                    let drift = (texel - BLEED as f32 - expected).abs() * pixels_per_texel;
+                    assert!(drift <= 1.01, "axis {axis} at {scale}x drifts {drift}px");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sprites_only_sample_their_own_texels_at_any_scale() {
+        let windows = [
+            (1280., 800.),
+            (1093.6, 614.4),
+            (731.2, 1001.6),
+            (1536., 864.),
+        ];
+        let scales = [1., 1.25, 1.5, 1.75, 2.25];
+        for look in Look::ALL {
+            let field = Field::new(look);
+            let palette = look.palette();
+            for (width, height) in windows {
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+                for clock in [0., 3.7, 19.1, 211.4] {
+                    let placed = arrange(palette.forms, bounds, clock);
+                    let pane = Bounds::new(point(px(41.3), px(61.7)), size(px(517.2), px(300.9)));
+                    for &scale in &scales {
+                        for (sprite, rect) in field.forms.iter().zip(&placed) {
+                            assert_stays_inside(sprite, *rect, None, scale);
+                        }
+                        for band in 0..=BANDS {
+                            let rect = pane.inset(px(band as f32 * BAND));
+                            let shift = 7. * (1. - band as f32 / BANDS as f32).powi(2);
+                            let half = pane.size.map(|side| f32::from(side) / 2.);
+                            let squeeze = (
+                                half.width / (half.width + shift),
+                                half.height / (half.height + shift),
+                            );
+                            for (sprite, image) in field.forms.iter().zip(&placed) {
+                                let bent = squeezed(*image, pane.center(), squeeze);
+                                assert_stays_inside(sprite, bent, Some(rect), scale);
+                            }
+                            for (sprite, image) in field.glints(pane, band) {
+                                assert_stays_inside(sprite, image, Some(rect), scale);
+                            }
+                        }
+                        let tiles = field.screens.iter().chain([&field.grain]);
+                        for tile in tiles {
+                            let side = px(tile.texels().width as f32 / scale);
+                            for step in 0..6 {
+                                let at = side * step as f32;
+                                let cell = Bounds::new(point(at, at), size(side, side));
+                                assert_stays_inside(tile, cell, None, scale);
+                                let (shown, source) = footprint(tile.texels(), cell, None);
+                                let padded = tile.texels().width + 2 * BLEED;
+                                for (_, texel) in
+                                    reach(padded, axes(shown)[1], axes(source)[1], scale)
+                                {
+                                    let offset = (texel - 0.5) - (texel - 0.5).round();
+                                    assert!(offset.abs() < 1e-3, "tile blurs by {offset}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sprite_borders_repeat_their_edge_texels() {
+        let mut pixels = image::RgbaImage::new(3, 2);
+        for (index, pixel) in pixels.pixels_mut().enumerate() {
+            *pixel = image::Rgba([index as u8 * 40, 7, 9, index as u8 * 30]);
+        }
+        let framed = bordered(&pixels);
+        let side = 2 * BLEED;
+        assert_eq!(framed.dimensions(), (3 + side, 2 + side));
+        for (x, y) in (0..3 + side).flat_map(|x| (0..2 + side).map(move |y| (x, y))) {
+            let inside = |at: u32, count: u32| at.saturating_sub(BLEED).min(count - 1);
+            assert_eq!(
+                framed.get_pixel(x, y),
+                pixels.get_pixel(inside(x, 3), inside(y, 2))
+            );
+        }
+    }
 
     #[test]
     fn only_drifting_looks_advance_and_only_while_foreground() {
