@@ -263,14 +263,14 @@ fn local_art(root: &Path, app: u32) -> Art {
     let files = art_files(root, app);
     let read = |names: &[&str]| {
         names.iter().find_map(|name| {
+            let legacy = format!("{app}_{name}");
             files
                 .iter()
                 .filter(|path| {
                     path.file_name()
                         .and_then(|file| file.to_str())
                         .is_some_and(|file| {
-                            file.eq_ignore_ascii_case(name)
-                                || file.eq_ignore_ascii_case(&format!("{app}_{name}"))
+                            file.eq_ignore_ascii_case(name) || file.eq_ignore_ascii_case(&legacy)
                         })
                 })
                 .find_map(|path| fs::read(path).ok())
@@ -387,13 +387,13 @@ pub fn hero(root: &Path, app: u32) -> Option<Hero> {
         .map(|logo| {
             render(
                 logo.resize(LOGO_BOX.0, LOGO_BOX.1, FilterType::CatmullRom)
-                    .to_rgba8(),
+                    .into_rgba8(),
             )
         });
     Some(Hero {
         art: render(
             art.resize_exact(width, height, FilterType::Triangle)
-                .to_rgba8(),
+                .into_rgba8(),
         ),
         logo,
     })
@@ -455,7 +455,7 @@ fn cover_fit(image: &DynamicImage, width: u32, height: u32) -> RgbaImage {
             crop_height,
         )
         .resize_exact(width, height, FilterType::Triangle)
-        .to_rgba8()
+        .into_rgba8()
 }
 
 fn center_logo(tile: &mut RgbaImage, logo: &DynamicImage) {
@@ -465,7 +465,7 @@ fn center_logo(tile: &mut RgbaImage, logo: &DynamicImage) {
             tile.height() * 11 / 25,
             FilterType::CatmullRom,
         )
-        .to_rgba8();
+        .into_rgba8();
     let x = (tile.width() - fit.width().min(tile.width())) / 2;
     let y = (tile.height() - fit.height().min(tile.height())) / 2;
     imageops::overlay(tile, &fit, x.into(), y.into());
@@ -475,10 +475,10 @@ fn frame_fit(image: &DynamicImage, width: u32, height: u32) -> RgbaImage {
     let mut tile = image
         .resize_exact(12, 8, FilterType::Triangle)
         .resize_exact(width, height, FilterType::Triangle)
-        .to_rgba8();
+        .into_rgba8();
     let fit = image
         .resize(width, height, FilterType::CatmullRom)
-        .to_rgba8();
+        .into_rgba8();
     let x = (width - fit.width().min(width)) / 2;
     let y = (height - fit.height().min(height)) / 2;
     imageops::overlay(&mut tile, &fit, x.into(), y.into());

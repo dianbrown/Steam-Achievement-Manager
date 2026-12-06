@@ -19,7 +19,7 @@ use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     ops::Range,
     path::PathBuf,
     thread::{self, JoinHandle},
@@ -98,11 +98,10 @@ enum Artwork {
 }
 
 impl Artwork {
-    fn release(&mut self, window: Option<&mut Window>, cx: &mut App) {
+    fn release(&mut self, window: &mut Window, cx: &mut App) {
         if let Self::Shown(hero) = std::mem::replace(self, Self::Absent) {
-            let mut window = window;
             for image in hero.images() {
-                cx.drop_image(image, window.as_deref_mut());
+                cx.drop_image(image, Some(window));
             }
         }
     }
@@ -198,7 +197,7 @@ impl Manager {
         })
         .detach();
         cx.subscribe_in(&search, window, |this, _, _: &Submitted, window, cx| {
-            this.open_search(cx);
+            this.open_search(window, cx);
             if this.editor.is_some() {
                 window.focus(&this.list_focus, cx);
             }
@@ -327,18 +326,13 @@ impl Manager {
     }
 
     fn pump_covers(&mut self, cx: &mut Context<Self>) {
-        let wanted: HashSet<u32> = if self.editor.is_none() {
-            let columns = self.columns.max(1);
-            let end = (self.shown_rows.end * columns).min(self.visible.len());
-            let start = (self.shown_rows.start * columns).min(end);
-            self.visible[start..end]
-                .iter()
-                .map(|&index| self.games[index].id)
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        for (id, source) in self.covers.start(|id| wanted.contains(&id)) {
+        let columns = self.columns.max(1);
+        let end = (self.shown_rows.end * columns).min(self.visible.len());
+        let start = (self.shown_rows.start * columns).min(end);
+        let visible = &self.visible[start..end];
+        for (id, source) in self.covers.start(|id| {
+            self.editor.is_none() && visible.iter().any(|&index| self.games[index].id == id)
+        }) {
             let root = self.covers.root();
             let offline = self.data.is_fixture() && source == covers::Source::Remote;
             let task = cx.background_spawn(async move {
@@ -402,7 +396,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn open_search(&mut self, cx: &mut Context<Self>) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() || self.busy.is_some() {
             return;
         }
@@ -418,13 +412,13 @@ impl Manager {
                     id,
                     name: format!("App {id}"),
                 });
-            self.open(game, cx);
+            self.open(game, window, cx);
         } else if self.visible.len() == 1 {
-            self.open(self.games[self.visible[0]].clone(), cx);
+            self.open(self.games[self.visible[0]].clone(), window, cx);
         }
     }
 
-    fn open(&mut self, game: Game, cx: &mut Context<Self>) {
+    fn open(&mut self, game: Game, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -434,7 +428,7 @@ impl Manager {
             .as_ref()
             .is_none_or(|editor| editor.game.id != id)
         {
-            self.load_artwork(id, cx);
+            self.load_artwork(id, window, cx);
         }
         self.editor = Some(Editor {
             game,
@@ -472,8 +466,8 @@ impl Manager {
         .detach();
     }
 
-    fn load_artwork(&mut self, id: u32, cx: &mut Context<Self>) {
-        self.artwork.release(None, cx);
+    fn load_artwork(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.artwork.release(window, cx);
         self.artwork = Artwork::Loading;
         let root = self.covers.root();
         let hero =
@@ -502,7 +496,7 @@ impl Manager {
 
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opened = self.editor.take().map(|editor| editor.game.id);
-        self.artwork.release(Some(window), cx);
+        self.artwork.release(window, cx);
         self.dialog = None;
         self.message.clear();
         self.load_failed = false;
@@ -548,7 +542,7 @@ impl Manager {
             return;
         }
         let Some(e) = &mut self.editor else {
-            self.open(self.games[index].clone(), cx);
+            self.open(self.games[index].clone(), window, cx);
             window.focus(&self.list_focus, cx);
             return;
         };

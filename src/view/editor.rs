@@ -194,9 +194,9 @@ impl Manager {
                 ("No entries for this game", None)
             };
             let retry = self.load_failed.then(|| {
-                button("retry", "Retry").on_click(cx.listener(|this, _, _, cx| {
+                button("retry", "Retry").on_click(cx.listener(|this, _, window, cx| {
                     if let Some(editor) = &this.editor {
-                        this.open(editor.game.clone(), cx);
+                        this.open(editor.game.clone(), window, cx);
                     }
                 }))
             });

@@ -117,7 +117,7 @@ impl Manager {
                     .children(open_id.map(|id| {
                         primary("open", format!("Open App {id}"), self.busy.is_none()).on_click(
                             cx.listener(|this, _, window, cx| {
-                                this.open_search(cx);
+                                this.open_search(window, cx);
                                 if this.editor.is_some() {
                                     window.focus(&this.list_focus, cx);
                                 }

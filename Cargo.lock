@@ -3704,6 +3704,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "rayon",
  "sam-steam",
  "serde",
  "serde_json",

@@ -1,10 +1,13 @@
 use image::RgbaImage;
+use rayon::prelude::*;
 use std::{
     f32::consts::{SQRT_2, TAU},
+    sync::LazyLock,
     thread,
 };
 
 pub const GROUND: u32 = 0x253e32;
+#[derive(Clone, Copy)]
 struct Patch {
     home: [f32; 2],
     roam: [f32; 2],
@@ -62,26 +65,24 @@ struct Dot {
 struct Lattice {
     pitch: f32,
     center: [f32; 2],
-    first: [i32; 2],
-    span: usize,
 }
 
 impl Lattice {
     fn new(width: u32, height: u32, dots: f32) -> Self {
         let pitch = (height as f32 / dots).max(NARROWEST);
         let center = [width as f32 / 2., height as f32 / 2.];
-        let reach = ((center[0] + center[1]) / SQRT_2 / pitch).ceil() as i32 + 1;
-        Self {
-            pitch,
-            center,
-            first: [-reach, -reach],
-            span: (2 * reach + 1) as usize,
-        }
+        Self { pitch, center }
     }
 
-    fn turned(&self, x: f32, y: f32) -> [f32; 2] {
-        let (x, y) = (x - self.center[0], y - self.center[1]);
-        [(x + y) / SQRT_2 / self.pitch, (x - y) / SQRT_2 / self.pitch]
+    fn diagonal(&self, start: f32, length: usize) -> Vec<(i32, f64)> {
+        (0..length)
+            .map(|i| {
+                let coordinate = (start + i as f32) / SQRT_2 / self.pitch;
+                let cell = coordinate.floor();
+                let offset = f64::from(coordinate - cell - 0.5);
+                (cell as i32, offset * offset)
+            })
+            .collect()
     }
 
     fn middle(&self, cell: [i32; 2]) -> [f32; 2] {
@@ -94,115 +95,151 @@ impl Lattice {
             self.center[1] + (u - v) / SQRT_2,
         ]
     }
-
-    fn slot(&self, cell: [i32; 2]) -> usize {
-        (cell[0] - self.first[0]) as usize * self.span + (cell[1] - self.first[1]) as usize
-    }
-
-    fn cell(&self, slot: usize) -> [i32; 2] {
-        [
-            (slot / self.span) as i32 + self.first[0],
-            (slot % self.span) as i32 + self.first[1],
-        ]
-    }
 }
 
+static POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(
+            thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1).clamp(1, 8)),
+        )
+        .build()
+        .expect("screen render pool")
+});
+
 pub fn bordered_bgra(width: u32, height: u32, clock: f32) -> RgbaImage {
+    POOL.install(|| render_frame(width, height, clock))
+}
+
+fn render_frame(width: u32, height: u32, clock: f32) -> RgbaImage {
     let lattice = Lattice::new(width, height, 161.);
     let time = clock * 0.6;
     let ramp = [GROUND, 0x45687d, 0xbb604d, 0xf0d6cc].map(channels);
     let bounds = [width as f32, height as f32];
-    let dots = spread(lattice.span * lattice.span, |slot| {
-        let [x, y] = lattice.middle(lattice.cell(slot));
-        if x < -lattice.pitch
-            || y < -lattice.pitch
-            || x > bounds[0] + lattice.pitch
-            || y > bounds[1] + lattice.pitch
-        {
-            return Dot {
-                radius: 0.,
-                color: ramp[0],
-            };
-        }
-        let at = [
-            (x - bounds[0] / 2.) / bounds[1],
-            (y - bounds[1] / 2.) / bounds[1],
-        ];
-        let ink = inked(at, time, bounds[0] / bounds[1]);
-        Dot {
-            radius: REACH * lattice.pitch * ink.sqrt(),
-            color: tinted(&ramp, ink),
-        }
-    });
+    let patches = PATCHES.map(|p| p.at(time, bounds[0] / bounds[1]));
+    let diagonal_length = width as usize + height as usize - 1;
+    let u_axis = lattice.diagonal(1. - lattice.center[0] - lattice.center[1], diagonal_length);
+    let v_axis = lattice.diagonal(
+        1. - height as f32 - lattice.center[0] + lattice.center[1],
+        diagonal_length,
+    );
+    let first_u = u_axis[0].0;
+    let mut ranges =
+        vec![(i32::MAX, i32::MIN); (u_axis[diagonal_length - 1].0 - first_u + 1) as usize];
+    for (sum, &(u, _)) in u_axis.iter().enumerate() {
+        let min_x = sum.saturating_sub(height as usize - 1);
+        let max_x = sum.min(width as usize - 1);
+        let v_index = |x| x + (height as usize - 1 - (sum - x));
+        let (first, last) = &mut ranges[(u - first_u) as usize];
+        *first = (*first).min(v_axis[v_index(min_x)].0);
+        *last = (*last).max(v_axis[v_index(max_x)].0);
+    }
+    let dots: Vec<_> = ranges
+        .into_par_iter()
+        .enumerate()
+        .map(|(row, (first, last))| {
+            let u = row as i32 + first_u;
+            let cells: Vec<_> = (first..=last)
+                .map(|v| {
+                    let [x, y] = lattice.middle([u, v]);
+                    let at = [
+                        (x - bounds[0] / 2.) / bounds[1],
+                        (y - bounds[1] / 2.) / bounds[1],
+                    ];
+                    let ink = inked(at, time, &patches);
+                    Dot {
+                        radius: REACH * lattice.pitch * ink.sqrt(),
+                        color: tinted(&ramp, ink),
+                    }
+                })
+                .collect();
+            (first, cells)
+        })
+        .collect();
     let stride = (width as usize + 2) * 4;
     let mut pixels = vec![0; stride * (height as usize + 2)];
-    let rows_per_batch = (height as usize).div_ceil(workers());
     let interior = &mut pixels[stride..stride * (height as usize + 1)];
-    thread::scope(|scope| {
-        for (batch, rows) in interior.chunks_mut(rows_per_batch * stride).enumerate() {
-            let (lattice, dots, ground) = (&lattice, &dots, ramp[0]);
-            scope.spawn(move || {
-                for (index, row) in rows.chunks_exact_mut(stride).enumerate() {
-                    let y = batch * rows_per_batch + index;
-                    for (x, pixel) in row[4..stride - 4]
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        let [u, v] = lattice.turned(x as f32 + 0.5, y as f32 + 0.5);
-                        let cell = [u.floor() as i32, v.floor() as i32];
-                        let dot = dots[lattice.slot(cell)];
-                        let distance = (u - cell[0] as f32 - 0.5).hypot(v - cell[1] as f32 - 0.5)
-                            * lattice.pitch;
-                        let cover =
-                            1. - smoothstep(dot.radius - SOFTNESS, dot.radius + SOFTNESS, distance);
-                        let color = mix(ground, dot.color, cover);
-                        pixel.copy_from_slice(&bgra(color));
-                    }
-                    row.copy_within(4..8, 0);
-                    row.copy_within(stride - 8..stride - 4, stride - 4);
+    let ground = ramp[0];
+    let ground_pixel = bgra(ground);
+    interior
+        .par_chunks_exact_mut(stride)
+        .enumerate()
+        .for_each(|(y, row)| {
+            for (x, pixel) in row[4..stride - 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let (u, dx2) = u_axis[x + y];
+                let (v, dy2) = v_axis[x + (height as usize - 1 - y)];
+                let (first, cells) = &dots[(u - first_u) as usize];
+                let dot = cells[(v - first) as usize];
+                let distance = (dx2 + dy2).sqrt() as f32 * lattice.pitch;
+                if distance >= dot.radius + SOFTNESS {
+                    *pixel = ground_pixel;
+                    continue;
                 }
-            });
-        }
-    });
+                let cover = 1. - smoothstep(dot.radius - SOFTNESS, dot.radius + SOFTNESS, distance);
+                let color = mix(ground, dot.color, cover);
+                pixel.copy_from_slice(&bgra(color));
+            }
+            row.copy_within(4..8, 0);
+            row.copy_within(stride - 8..stride - 4, stride - 4);
+        });
     pixels.copy_within(stride..2 * stride, 0);
     let last = stride * height as usize;
     pixels.copy_within(last..last + stride, last + stride);
     RgbaImage::from_raw(width + 2, height + 2, pixels).expect("screen buffer matches its size")
 }
 
-fn inked(at: [f32; 2], time: f32, aspect: f32) -> f32 {
-    let lit = scattered(at, time, aspect);
+fn inked(at: [f32; 2], time: f32, patches: &[LightPatch; 7]) -> f32 {
+    let lit = scattered(at, time, patches);
     let dim = 1. - 0.2 * smoothstep(FADE_FROM, 1., at[1] + 0.5);
     (lit * dim).clamp(0., 1.)
 }
 
-fn scattered(at: [f32; 2], time: f32, aspect: f32) -> f32 {
+fn scattered(at: [f32; 2], time: f32, patches: &[LightPatch; 7]) -> f32 {
     let seed = 21;
     let bent = [
         at[0] + WARP * cloud(at, time, 0.6, seed + 7),
         at[1] + WARP * cloud(at, time, 0.6, seed + 13),
     ];
-    let glow: f32 = PATCHES
-        .iter()
-        .map(|patch| shine(patch, bent, time, aspect))
-        .sum();
+    let glow: f32 = patches.iter().map(|patch| patch.shine(bent)).sum();
     let grit = (1. + GRIT * cloud(at, time, 0.6, seed)).max(0.);
     let vein = (1. + VEIN * cloud(at, time, 0.6 / 2., seed + 29)).clamp(0., 1.);
     PEAK * (1. - (-GAIN * glow * grit).exp()) * vein + DUSK * light(at, time, 1., seed)
 }
 
-fn shine(patch: &Patch, at: [f32; 2], time: f32, aspect: f32) -> f32 {
-    let turn = TAU * time / patch.period;
-    let center = [
-        patch.home[0] * aspect + patch.roam[0] * turn.sin(),
-        patch.home[1] + patch.roam[1] * (0.73 * turn).sin(),
-    ];
-    let size = patch.size * (1. + SWELL * (1.31 * turn).sin());
-    let strength = patch.strength * (1. + PULSE * (0.57 * turn).sin());
-    let distance = (at[0] - center[0]).hypot(at[1] - center[1]);
-    strength * (-(distance / size).powi(2)).exp()
+struct LightPatch {
+    center: [f32; 2],
+    size: f32,
+    strength: f32,
+}
+
+impl Patch {
+    fn at(self, time: f32, aspect: f32) -> LightPatch {
+        let turn = TAU * time / self.period;
+        let center = [
+            self.home[0] * aspect + self.roam[0] * turn.sin(),
+            self.home[1] + self.roam[1] * (0.73 * turn).sin(),
+        ];
+        let size = self.size * (1. + SWELL * (1.31 * turn).sin());
+        let strength = self.strength * (1. + PULSE * (0.57 * turn).sin());
+        LightPatch {
+            center,
+            size,
+            strength,
+        }
+    }
+}
+
+impl LightPatch {
+    fn shine(&self, at: [f32; 2]) -> f32 {
+        let dx = f64::from(at[0] - self.center[0]);
+        let dy = f64::from(at[1] - self.center[1]);
+        let distance = (dx * dx + dy * dy).sqrt() as f32;
+        self.strength * (-(distance / self.size).powi(2)).exp()
+    }
 }
 
 fn light(at: [f32; 2], time: f32, scale: f32, seed: u32) -> f32 {
@@ -247,20 +284,11 @@ fn gradient_noise([x, y, z]: [f32; 3]) -> f32 {
             local[1] - dy as f32,
             local[2] - dz as f32,
         ];
-        let (a, b) = match hash % 12 {
-            0 => (offset[0], offset[1]),
-            1 => (-offset[0], offset[1]),
-            2 => (offset[0], -offset[1]),
-            3 => (-offset[0], -offset[1]),
-            4 => (offset[0], offset[2]),
-            5 => (-offset[0], offset[2]),
-            6 => (offset[0], -offset[2]),
-            7 => (-offset[0], -offset[2]),
-            8 => (offset[1], offset[2]),
-            9 => (-offset[1], offset[2]),
-            10 => (offset[1], -offset[2]),
-            _ => (-offset[1], -offset[2]),
-        };
+        let gradient = hash % 12;
+        let a = if gradient < 8 { offset[0] } else { offset[1] };
+        let b = if gradient < 4 { offset[1] } else { offset[2] };
+        let a = if gradient & 1 == 0 { a } else { -a };
+        let b = if gradient & 2 == 0 { b } else { -b };
         a + b
     };
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
@@ -290,33 +318,6 @@ fn tinted(ramp: &[[f32; 3]; 4], ink: f32) -> [f32; 3] {
     mix(ramp[step + 1], ramp[step + 2], along - step as f32)
 }
 
-fn spread<T: Send + Copy>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let workers = workers();
-    let per = count.div_ceil(workers).max(1);
-    thread::scope(|scope| {
-        let jobs: Vec<_> = (0..count)
-            .step_by(per)
-            .map(|start| {
-                let make = &make;
-                scope.spawn(move || {
-                    (start..(start + per).min(count))
-                        .map(make)
-                        .collect::<Vec<T>>()
-                })
-            })
-            .collect();
-        jobs.into_iter()
-            .flat_map(|job| job.join().expect("screen cells render"))
-            .collect()
-    })
-}
-
-fn workers() -> usize {
-    thread::available_parallelism()
-        .map_or(4, |count| count.get())
-        .min(8)
-}
-
 fn smoothstep(from: f32, to: f32, value: f32) -> f32 {
     let t = ((value - from) / (to - from)).clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -340,9 +341,15 @@ mod tests {
     use super::*;
     #[test]
     fn finished_texture_matches_original_dream_frames() {
-        for (clock, expected) in [(0., 0xbd84e2accd55c2fb), (3., 0x69d4b5c7976874ad)] {
-            let texture = bordered_bgra(320, 200, clock);
-            assert_eq!(texture.dimensions(), (322, 202));
+        for (width, height, clock, expected) in [
+            (320, 200, 0., 0xbd84e2accd55c2fb),
+            (320, 200, 3., 0x69d4b5c7976874ad),
+            (319, 233, 0., 0x65bb4d0b9e3d2807),
+            (1, 97, 0., 0x36dc3f59e54d362c),
+            (71, 1, 0., 0xacfd354cf57a7dbd),
+        ] {
+            let texture = bordered_bgra(width, height, clock);
+            assert_eq!(texture.dimensions(), (width + 2, height + 2));
             let hash = texture
                 .as_raw()
                 .iter()
@@ -392,6 +399,7 @@ mod tests {
 
     fn field(clock: f32, columns: usize, rows: usize) -> Vec<f32> {
         let time = clock * 0.6;
+        let patches = PATCHES.map(|p| p.at(time, ASPECT));
         let mut cells = vec![];
         for row in 0..rows {
             for column in 0..columns {
@@ -399,7 +407,7 @@ mod tests {
                 for sub in 0..16 {
                     let x = (column as f32 + (sub % 4) as f32 / 4. + 0.125) / columns as f32;
                     let y = (row as f32 + (sub / 4) as f32 / 4. + 0.125) / rows as f32;
-                    sum += inked([(x - 0.5) * ASPECT, y - 0.5], time, ASPECT);
+                    sum += inked([(x - 0.5) * ASPECT, y - 0.5], time, &patches);
                 }
                 cells.push(sum / 16.);
             }
