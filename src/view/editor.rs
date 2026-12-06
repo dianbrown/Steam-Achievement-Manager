@@ -143,9 +143,9 @@ impl Manager {
                 ("invert-shown", "\u{e8ab}", "Invert shown", None),
             ] {
                 let control = if wide {
-                    glyph_button(id, code, caption, Surface::Glass)
+                    glyph_button(id, code, caption)
                 } else {
-                    icon_button(id, code, caption, Surface::Glass)
+                    icon_button(id, code, caption)
                 };
                 header = header.child(control.on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(editor) = &mut this.editor {
@@ -354,7 +354,7 @@ impl Manager {
                     .child(status),
             )
             .child(
-                primary("save", "Save changes", ready, Surface::Bar)
+                primary("save", "Save changes", ready)
                     .aria_keyshortcuts("Control+S")
                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             )

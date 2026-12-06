@@ -2,14 +2,13 @@ use super::*;
 use crate::{
     backdrop::Veil,
     theme::{
-        Surface, button, charcoal_bar, fore, glyph, glyph_button, hover_fill, icon_button, ink,
-        inverse, muted, plate, primary, row, selected_fill, stack, text, white,
+        button, charcoal_bar, fore, glyph, glyph_button, hover_fill, icon_button, ink, inverse,
+        muted, plate, primary, row, selected_fill, stack, text, white,
     },
 };
 
 mod editor;
 mod grid;
-mod settings;
 
 pub(crate) use grid::tiles_on_screen;
 
@@ -116,33 +115,28 @@ impl Manager {
                             .child(self.search.clone()),
                     )
                     .children(open_id.map(|id| {
-                        primary(
-                            "open",
-                            format!("Open App {id}"),
-                            self.busy.is_none(),
-                            Surface::Bar,
+                        primary("open", format!("Open App {id}"), self.busy.is_none()).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.open_search(cx);
+                                if this.editor.is_some() {
+                                    window.focus(&this.list_focus, cx);
+                                }
+                            }),
                         )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_search(cx);
-                            if this.editor.is_some() {
-                                window.focus(&this.list_focus, cx);
-                            }
-                        }))
                     }))
                     .child(drag_region().flex_1())
                     .when(!self.games.is_empty(), |bar| {
                         bar.child(drag_region().flex_none().child(muted(count)))
                     })
                     .child(
-                        icon_button("refresh", "\u{e72c}", "Refresh library", Surface::Bar)
+                        icon_button("refresh", "\u{e72c}", "Refresh library")
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
-                    .child(self.settings_button(cx))
                     .child(div().w(px(2.)))
             }
             (Some(editor), false) => bar
                 .child(
-                    glyph_button("library", "\u{e72b}", "Library", Surface::Bar)
+                    glyph_button("library", "\u{e72b}", "Library")
                         .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                 )
                 .child(
@@ -168,7 +162,6 @@ impl Manager {
                         .min_w(px(170.))
                         .child(self.search.clone()),
                 )
-                .child(self.settings_button(cx))
                 .child(div().w(px(2.))),
         };
         bar.child(row().h_full().flex_none().children(window_controls(window)))
@@ -189,9 +182,7 @@ impl Manager {
                 true
             }
             "escape" => {
-                if self.settings.is_some() {
-                    self.close_settings(window, cx);
-                } else if self.dialog.is_some() {
+                if self.dialog.is_some() {
                     self.dismiss(window, cx);
                 } else if !self.search.read(cx).text().is_empty() {
                     self.clear_search(cx);
@@ -200,16 +191,7 @@ impl Manager {
                 }
                 true
             }
-            "," if modifiers.control && self.dialog.is_none() => {
-                if self.settings.is_some() {
-                    self.close_settings(window, cx);
-                } else {
-                    self.open_settings(window, cx);
-                }
-                true
-            }
             "f" if modifiers.control && self.dialog.is_none() => {
-                self.settings = None;
                 window.focus(&self.search.focus_handle(cx), cx);
                 true
             }
@@ -333,7 +315,7 @@ impl Manager {
                             .child(error.clone()),
                     );
                 }
-                primary("stage", "Stage value", true, Surface::Glass)
+                primary("stage", "Stage value", true)
                     .on_click(cx.listener(|this, _, window, cx| this.apply_stat(window, cx)))
             }
             Dialog::Close(_) | Dialog::Leave => {
@@ -345,7 +327,7 @@ impl Manager {
                             .child("Discard unsaved changes?"),
                     )
                     .child(muted("Your edits have not been saved to Steam.").text_size(px(13.5)));
-                primary("discard", "Discard changes", true, Surface::Glass).on_click(cx.listener(
+                primary("discard", "Discard changes", true).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.library(window, cx);
                         if matches!(dialog, Dialog::Close(_)) {
@@ -381,10 +363,6 @@ impl Render for Manager {
         } else {
             self.library_view(window, cx).into_any_element()
         };
-        let settings = self
-            .settings
-            .is_some()
-            .then(|| self.settings_view(window, cx));
         div()
             .relative()
             .size_full()
@@ -399,6 +377,5 @@ impl Render for Manager {
                     .child(self.top_bar(window, cx))
                     .child(content),
             )
-            .children(settings)
     }
 }

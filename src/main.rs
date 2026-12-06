@@ -7,20 +7,17 @@ mod data;
 mod fetch;
 mod input;
 mod library;
-mod look;
-mod prefs;
 mod screen;
 mod theme;
 mod view;
 
-use backdrop::{Backdrop, Field, Panes, Restyle};
+use backdrop::{Backdrop, Field, Panes};
 use backend::{Change, Entry, Value};
 use covers::{Cover, Covers, Hero};
 use data::Data;
 use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
-use look::Look;
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -128,12 +125,6 @@ impl Activity {
     }
 }
 
-struct Settings {
-    back: Option<FocusHandle>,
-    error: Option<SharedString>,
-    scroll: ScrollHandle,
-}
-
 struct Discovery {
     games: Result<Vec<Game>, String>,
     root: Option<PathBuf>,
@@ -165,8 +156,6 @@ struct Manager {
     search: Entity<TextInput>,
     stat: Entity<TextInput>,
     dialog: Option<Dialog>,
-    settings: Option<Settings>,
-    settings_focus: FocusHandle,
     validation: Option<String>,
     busy: Option<Activity>,
     message: String,
@@ -185,8 +174,6 @@ struct Manager {
     list_scroll: UniformListScrollHandle,
 }
 
-impl EventEmitter<Restyle> for Manager {}
-
 impl Manager {
     fn new(
         data: Data,
@@ -198,7 +185,6 @@ impl Manager {
         let search = cx.new(|cx| {
             let mut field = TextInput::new("Search", "Search by name or App ID", cx);
             field.leading = Some("\u{e721}");
-            field.surface = theme::Surface::Bar;
             field
         });
         let stat = cx.new(|cx| TextInput::new("Statistic value", "Value", cx));
@@ -237,7 +223,6 @@ impl Manager {
                         _ => None,
                     };
                     this.dialog = Some(Dialog::Close(editing));
-                    this.settings = None;
                     window.focus(&this.dialog_focus, cx);
                     cx.notify();
                     false
@@ -254,8 +239,6 @@ impl Manager {
             search,
             stat,
             dialog: None,
-            settings: None,
-            settings_focus: cx.focus_handle(),
             validation: None,
             busy: None,
             message: String::new(),
@@ -275,54 +258,6 @@ impl Manager {
         };
         manager.discover(move || startup.join().expect("startup discovery"), cx);
         manager
-    }
-
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.settings.is_some() {
-            return;
-        }
-        let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(theme::look().index());
-        self.settings = Some(Settings {
-            back: window.focused(cx),
-            error: None,
-            scroll,
-        });
-        window.focus(&self.settings_focus, cx);
-        cx.notify();
-    }
-
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(settings) = self.settings.take() else {
-            return;
-        };
-        window.focus(settings.back.as_ref().unwrap_or(&self.list_focus), cx);
-        cx.notify();
-    }
-
-    fn choose_look(&mut self, look: Look, cx: &mut Context<Self>) {
-        if look != theme::look() {
-            theme::adopt(look);
-            cx.emit(Restyle(look));
-            self.search.update(cx, |_, cx| cx.notify());
-            self.stat.update(cx, |_, cx| cx.notify());
-            let saved = cx
-                .background_spawn(async move { prefs::remember(prefs::folder().as_deref(), look) });
-            cx.spawn(async move |this, cx| {
-                let result = saved.await;
-                this.update(cx, |this, cx| {
-                    if let Some(settings) = &mut this.settings
-                        && theme::look() == look
-                    {
-                        settings.error = result.err().map(SharedString::from);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
-        cx.notify();
     }
 
     fn dirty(&self) -> bool {
@@ -724,11 +659,7 @@ fn main() {
         let data = data.clone();
         thread::spawn(move || Discovery::run(&data, first_screen))
     };
-    let look = Look::requested(std::env::args_os())
-        .or_else(|| prefs::appearance(prefs::folder().as_deref()))
-        .unwrap_or(Look::Apricot);
-    theme::adopt(look);
-    let field = thread::spawn(move || Field::new(look));
+    let field = thread::spawn(Field::new);
     gpui_platform::application().run(move |cx| {
         input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {

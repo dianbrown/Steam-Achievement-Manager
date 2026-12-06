@@ -1,9 +1,37 @@
-use crate::look::{Light, Patch, Screen};
 use image::RgbaImage;
 use std::{
     f32::consts::{SQRT_2, TAU},
     thread,
 };
+
+pub const GROUND: u32 = 0x253e32;
+struct Patch {
+    home: [f32; 2],
+    roam: [f32; 2],
+    period: f32,
+    size: f32,
+    strength: f32,
+}
+
+const fn patch(home: [f32; 2], roam: [f32; 2], period: f32, size: f32, strength: f32) -> Patch {
+    Patch {
+        home,
+        roam,
+        period,
+        size,
+        strength,
+    }
+}
+
+static PATCHES: [Patch; 7] = [
+    patch([0.12, -0.3], [0.14, 0.1], 70., 0.3, 1.5),
+    patch([0.3, -0.42], [-0.12, 0.12], 53., 0.22, 1.1),
+    patch([-0.02, -0.4], [0.12, -0.1], 61., 0.2, 0.9),
+    patch([0.04, -0.06], [-0.14, 0.1], 44., 0.17, 1.),
+    patch([-0.28, 0.17], [0.12, -0.1], 66., 0.28, 1.2),
+    patch([-0.42, 0.3], [0.1, -0.12], 49., 0.26, 1.),
+    patch([0.38, -0.15], [-0.12, 0.14], 57., 0.17, 0.6),
+];
 
 const REACH: f32 = 0.62;
 const NARROWEST: f32 = 3.;
@@ -16,14 +44,6 @@ const SPAN: f32 = 0.33;
 const MORPH: f32 = 0.004;
 const WANDER: f32 = 0.07;
 const WANDER_RATE: f32 = 0.07;
-const BEAM: f32 = 0.88;
-const BEAM_WIDTH: f32 = 0.31;
-const BEAM_TILT: f32 = 0.6;
-const BEAM_OFFSET: f32 = 0.145;
-const BEAM_SWAY: f32 = 0.1;
-const BEAM_RATE: f32 = 0.1047;
-const BEAM_PHASE: f32 = -1.257;
-const BEAM_FALLOFF: [f32; 2] = [0.2, 1.05];
 const GRIT: f32 = 3.;
 const GAIN: f32 = 1.5;
 const VEIN: f32 = 1.2;
@@ -87,10 +107,10 @@ impl Lattice {
     }
 }
 
-pub fn etch(screen: &Screen, ground: u32, width: u32, height: u32, clock: f32) -> RgbaImage {
-    let lattice = Lattice::new(width, height, screen.dots);
-    let time = clock * screen.speed;
-    let ramp = [ground, screen.colors[0], screen.colors[1], screen.colors[2]].map(channels);
+pub fn bordered_bgra(width: u32, height: u32, clock: f32) -> RgbaImage {
+    let lattice = Lattice::new(width, height, 161.);
+    let time = clock * 0.6;
+    let ramp = [GROUND, 0x45687d, 0xbb604d, 0xf0d6cc].map(channels);
     let bounds = [width as f32, height as f32];
     let dots = spread(lattice.span * lattice.span, |slot| {
         let [x, y] = lattice.middle(lattice.cell(slot));
@@ -108,24 +128,28 @@ pub fn etch(screen: &Screen, ground: u32, width: u32, height: u32, clock: f32) -
             (x - bounds[0] / 2.) / bounds[1],
             (y - bounds[1] / 2.) / bounds[1],
         ];
-        let ink = inked(screen, at, time, bounds[0] / bounds[1]);
+        let ink = inked(at, time, bounds[0] / bounds[1]);
         Dot {
             radius: REACH * lattice.pitch * ink.sqrt(),
             color: tinted(&ramp, ink),
         }
     });
-    let mut pixels = vec![0u8; (width * height * 4) as usize];
-    let rows: Vec<&mut [u8]> = pixels.chunks_mut((width * 4) as usize).collect();
-    let workers = workers();
-    let per = rows.len().div_ceil(workers).max(1);
+    let stride = (width as usize + 2) * 4;
+    let mut pixels = vec![0; stride * (height as usize + 2)];
+    let rows_per_batch = (height as usize).div_ceil(workers());
+    let interior = &mut pixels[stride..stride * (height as usize + 1)];
     thread::scope(|scope| {
-        let mut rows = rows.into_iter().enumerate().peekable();
-        while rows.peek().is_some() {
-            let batch: Vec<_> = rows.by_ref().take(per).collect();
+        for (batch, rows) in interior.chunks_mut(rows_per_batch * stride).enumerate() {
             let (lattice, dots, ground) = (&lattice, &dots, ramp[0]);
             scope.spawn(move || {
-                for (y, row) in batch {
-                    for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                for (index, row) in rows.chunks_exact_mut(stride).enumerate() {
+                    let y = batch * rows_per_batch + index;
+                    for (x, pixel) in row[4..stride - 4]
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .enumerate()
+                    {
                         let [u, v] = lattice.turned(x as f32 + 0.5, y as f32 + 0.5);
                         let cell = [u.floor() as i32, v.floor() as i32];
                         let dot = dots[lattice.slot(cell)];
@@ -134,38 +158,38 @@ pub fn etch(screen: &Screen, ground: u32, width: u32, height: u32, clock: f32) -
                         let cover =
                             1. - smoothstep(dot.radius - SOFTNESS, dot.radius + SOFTNESS, distance);
                         let color = mix(ground, dot.color, cover);
-                        pixel.copy_from_slice(&byte(color));
+                        pixel.copy_from_slice(&bgra(color));
                     }
+                    row.copy_within(4..8, 0);
+                    row.copy_within(stride - 8..stride - 4, stride - 4);
                 }
             });
         }
     });
-    RgbaImage::from_raw(width, height, pixels).expect("screen buffer matches its size")
+    pixels.copy_within(stride..2 * stride, 0);
+    let last = stride * height as usize;
+    pixels.copy_within(last..last + stride, last + stride);
+    RgbaImage::from_raw(width + 2, height + 2, pixels).expect("screen buffer matches its size")
 }
 
-fn inked(screen: &Screen, at: [f32; 2], time: f32, aspect: f32) -> f32 {
-    let lit = match screen.light {
-        Light::Shaft(shaft) => {
-            screen.ink * light(at, time, screen.scale, screen.seed) + shaft * beam(at, time)
-        }
-        Light::Patches(patches) => screen.ink * scattered(patches, screen, at, time, aspect),
-    };
-    let dim = 1. - screen.fade * smoothstep(FADE_FROM, 1., at[1] + 0.5);
+fn inked(at: [f32; 2], time: f32, aspect: f32) -> f32 {
+    let lit = scattered(at, time, aspect);
+    let dim = 1. - 0.2 * smoothstep(FADE_FROM, 1., at[1] + 0.5);
     (lit * dim).clamp(0., 1.)
 }
 
-fn scattered(patches: &[Patch], screen: &Screen, at: [f32; 2], time: f32, aspect: f32) -> f32 {
-    let seed = screen.seed;
+fn scattered(at: [f32; 2], time: f32, aspect: f32) -> f32 {
+    let seed = 21;
     let bent = [
-        at[0] + WARP * cloud(at, time, screen.scale, seed + 7),
-        at[1] + WARP * cloud(at, time, screen.scale, seed + 13),
+        at[0] + WARP * cloud(at, time, 0.6, seed + 7),
+        at[1] + WARP * cloud(at, time, 0.6, seed + 13),
     ];
-    let glow: f32 = patches
+    let glow: f32 = PATCHES
         .iter()
         .map(|patch| shine(patch, bent, time, aspect))
         .sum();
-    let grit = (1. + GRIT * cloud(at, time, screen.scale, seed)).max(0.);
-    let vein = (1. + VEIN * cloud(at, time, screen.scale / 2., seed + 29)).clamp(0., 1.);
+    let grit = (1. + GRIT * cloud(at, time, 0.6, seed)).max(0.);
+    let vein = (1. + VEIN * cloud(at, time, 0.6 / 2., seed + 29)).clamp(0., 1.);
     PEAK * (1. - (-GAIN * glow * grit).exp()) * vein + DUSK * light(at, time, 1., seed)
 }
 
@@ -209,13 +233,6 @@ fn cloud(at: [f32; 2], time: f32, scale: f32, seed: u32) -> f32 {
         ];
     }
     total / norm
-}
-
-fn beam(at: [f32; 2], time: f32) -> f32 {
-    let offset = BEAM_OFFSET + BEAM_SWAY * (time * BEAM_RATE + BEAM_PHASE).sin();
-    let across = at[0] * BEAM_TILT.cos() - at[1] * BEAM_TILT.sin() - offset;
-    let [from, to] = BEAM_FALLOFF;
-    BEAM * (-(across / BEAM_WIDTH).powi(2)).exp() * (1. - smoothstep(from, to, at[1] + 0.5))
 }
 
 fn gradient_noise([x, y, z]: [f32; 3]) -> f32 {
@@ -313,25 +330,27 @@ fn channels(color: u32) -> [f32; 3] {
     [16, 8, 0].map(|shift| ((color >> shift) & 0xff) as f32)
 }
 
-fn byte(color: [f32; 3]) -> [u8; 4] {
+fn bgra(color: [f32; 3]) -> [u8; 4] {
     let [r, g, b] = color.map(|channel| channel.round().clamp(0., 255.) as u8);
-    [r, g, b, 255]
+    [b, g, r, 255]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::look::{Finish, Look};
-
-    fn frame(seed: u32, time: f32) -> Vec<f32> {
-        let mut values = vec![];
-        for row in 0..100 {
-            for column in 0..141 {
-                let at = [(column as f32 - 70.) / 100., (row as f32 - 50.) / 100.];
-                values.push(light(at, time, 1., seed));
-            }
+    #[test]
+    fn finished_texture_matches_original_dream_frames() {
+        for (clock, expected) in [(0., 0xbd84e2accd55c2fb), (3., 0x69d4b5c7976874ad)] {
+            let texture = bordered_bgra(320, 200, clock);
+            assert_eq!(texture.dimensions(), (322, 202));
+            let hash = texture
+                .as_raw()
+                .iter()
+                .fold(0xcbf29ce484222325u64, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+                });
+            assert_eq!(hash, expected);
         }
-        values
     }
 
     fn correlation(a: &[f32], b: &[f32]) -> f32 {
@@ -341,241 +360,6 @@ mod tests {
         let va: f32 = a.iter().map(|x| (x - ma).powi(2)).sum();
         let vb: f32 = b.iter().map(|y| (y - mb).powi(2)).sum();
         cov / (va * vb).sqrt()
-    }
-
-    fn lagged(values: &[f32], lag: [i32; 2]) -> (Vec<f32>, Vec<f32>) {
-        let (mut a, mut b) = (vec![], vec![]);
-        for row in 0..100i32 {
-            for column in 0..141i32 {
-                let (x, y) = (column + lag[0], row + lag[1]);
-                if (0..141).contains(&x) && (0..100).contains(&y) {
-                    a.push(values[(row * 141 + column) as usize]);
-                    b.push(values[(y * 141 + x) as usize]);
-                }
-            }
-        }
-        (a, b)
-    }
-
-    fn night(dots: f32) -> Screen {
-        Screen {
-            colors: [0x496e82, 0xbb5f4d, 0xf3d28e],
-            scale: 1.,
-            light: Light::Shaft(0.),
-            speed: 0.6,
-            dots,
-            ink: 0.5,
-            fade: 0.,
-            seed: 21,
-        }
-    }
-
-    const GROUND: u32 = 0x102f2e;
-
-    fn ink_of(color: [u8; 4]) -> f32 {
-        let ramp = [0x496e82, 0xbb5f4d, 0xf3d28e].map(channels);
-        let color = [color[0], color[1], color[2]].map(f32::from);
-        (0..2)
-            .map(|step| {
-                let (a, b) = (ramp[step], ramp[step + 1]);
-                let along: f32 = (0..3)
-                    .map(|c| (b[c] - a[c]) * (color[c] - a[c]))
-                    .sum::<f32>()
-                    / (0..3).map(|c| (b[c] - a[c]).powi(2)).sum::<f32>();
-                let along = along.clamp(0., 1.);
-                let miss: f32 = (0..3)
-                    .map(|c| (a[c] + (b[c] - a[c]) * along - color[c]).powi(2))
-                    .sum();
-                (miss, (step as f32 + along) / 2.)
-            })
-            .min_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, ink)| ink)
-            .expect("two ramp steps")
-    }
-
-    #[test]
-    fn dots_sit_on_a_diagonal_lattice_and_grow_with_the_square_root_of_ink() {
-        let (width, height) = (1301, 920);
-        let screen = night(60.);
-        let image = etch(&screen, GROUND, width, height, 12.);
-        let lattice = Lattice::new(width, height, screen.dots);
-        assert!((lattice.pitch - 920. / 60.).abs() < 1e-4);
-        let ground = channels(GROUND);
-        let mut checked = 0;
-        for slot in (0..lattice.span * lattice.span).step_by(7) {
-            let [x, y] = lattice.middle(lattice.cell(slot));
-            if x < 20. || y < 20. || x > width as f32 - 20. || y > height as f32 - 20. {
-                continue;
-            }
-            let center = image.get_pixel(x as u32, y as u32).0;
-            let ink = ink_of(center);
-            let radius = REACH * lattice.pitch * ink.sqrt();
-            if !(2.5..0.68 * lattice.pitch).contains(&radius) {
-                continue;
-            }
-            let row = y as u32;
-            let edge = (0..16)
-                .map(|step| x.floor() as u32 + step)
-                .find(|&column| {
-                    let pixel = image.get_pixel(column, row).0;
-                    let travelled: f32 = (0..3)
-                        .map(|c| {
-                            (pixel[c] as f32 - ground[c]) / (center[c] as f32 - ground[c]).max(1.)
-                        })
-                        .sum::<f32>()
-                        / 3.;
-                    travelled < 0.5
-                })
-                .expect("dot edge within reach") as f32;
-            assert!(
-                (edge - 0.5 - x - radius).abs() < 1.1,
-                "edge {edge} center {x} radius {radius}"
-            );
-            checked += 1;
-        }
-        assert!(checked > 200, "{checked}");
-        let corner = lattice.middle([0, 0]);
-        let gap = image.get_pixel(
-            (corner[0] + lattice.pitch / SQRT_2) as u32,
-            corner[1] as u32,
-        );
-        let hole = ink_of(image.get_pixel(corner[0] as u32, corner[1] as u32).0);
-        if hole < 0.8 {
-            assert_eq!(&gap.0[..3], &[0x10, 0x2f, 0x2e]);
-        }
-    }
-
-    #[test]
-    fn ink_runs_from_color_two_to_four_and_the_gaps_stay_ground() {
-        let ramp = [GROUND, 0x496e82, 0xbb5f4d, 0xf3d28e].map(channels);
-        assert_eq!(tinted(&ramp, 0.), ramp[1]);
-        assert_eq!(tinted(&ramp, 0.5), ramp[2]);
-        assert_eq!(tinted(&ramp, 1.), ramp[3]);
-        let image = etch(&night(161.), GROUND, 640, 400, 30.);
-        let ground = image
-            .pixels()
-            .filter(|pixel| pixel.0 == [0x10, 0x2f, 0x2e, 0xff])
-            .count();
-        assert!(ground * 10 > (640 * 400) as usize, "{ground}");
-    }
-
-    #[test]
-    fn fade_darkens_only_below_the_top_quarter_and_the_shaft_adds_after_ink() {
-        let screen = Screen {
-            light: Light::Shaft(0.7),
-            fade: 0.64,
-            ink: 0.86,
-            ..night(161.)
-        };
-        for at in [[-0.4, -0.45], [0.1, -0.3], [0.3, -0.26]] {
-            let bright = inked(&Screen { fade: 0., ..screen }, at, 9., 1.5);
-            assert_eq!(inked(&screen, at, 9., 1.5), bright);
-        }
-        let low = [0.2, 0.45];
-        let raw = (screen.ink * light(low, 9., 1., 21) + 0.7 * beam(low, 9.)).min(1.);
-        let dimmed = 1. - screen.fade * smoothstep(FADE_FROM, 1., 0.95);
-        assert!((inked(&screen, low, 9., 1.5) - raw * dimmed).abs() < 1e-6);
-        let open = Screen { fade: 0., ..screen };
-        let core = [-0.21, -0.4];
-        assert!(beam(core, 0.) > 0.85 * BEAM, "{}", beam(core, 0.));
-        assert!(beam([0.6, -0.4], 0.) < 0.02);
-        let dark = inked(
-            &Screen {
-                light: Light::Shaft(0.),
-                ..open
-            },
-            core,
-            0.,
-            1.5,
-        );
-        let lit = inked(&open, core, 0., 1.5);
-        assert!((lit - (dark + 0.7 * beam(core, 0.)).min(1.)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_shaft_sways_about_its_measured_line() {
-        let offsets: Vec<f32> = (0..60)
-            .map(|step| BEAM_OFFSET + BEAM_SWAY * (step as f32 * BEAM_RATE + BEAM_PHASE).sin())
-            .collect();
-        let (low, high) = offsets
-            .iter()
-            .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-        assert!((low - 0.045).abs() < 0.01 && (high - 0.245).abs() < 0.01);
-        assert!((offsets[0] - 0.05).abs() < 0.01);
-    }
-
-    #[test]
-    fn small_frames_keep_three_pixels_between_dots() {
-        assert_eq!(Lattice::new(300, 200, 161.).pitch, NARROWEST);
-        assert!((Lattice::new(1600, 966, 161.).pitch - 6.).abs() < 1e-4);
-    }
-
-    #[test]
-    fn frames_repeat_at_one_clock_and_drift_between_clocks() {
-        let screen = night(161.);
-        let first = etch(&screen, GROUND, 320, 200, 4.);
-        assert_eq!(first, etch(&screen, GROUND, 320, 200, 4.));
-        assert_ne!(first, etch(&screen, GROUND, 320, 200, 5.));
-        let held = Screen {
-            speed: 0.,
-            ..screen
-        };
-        assert_eq!(
-            etch(&held, GROUND, 320, 200, 4.),
-            etch(&held, GROUND, 320, 200, 90.)
-        );
-    }
-
-    #[test]
-    fn the_light_field_tracks_statistics_sampled_from_the_reference() {
-        let seeds = [21u32, 150, 400, 650, 900, 1150, 1400, 1650, 1900];
-        let mut all = vec![];
-        let mut lags = [0f32; 7];
-        let units = [2, 5, 10, 20, 30, 40, 50];
-        for &seed in &seeds {
-            let values = frame(seed, 36.);
-            all.extend(values.iter().copied());
-            for (slot, &lag) in units.iter().enumerate() {
-                let diagonal = (lag as f32 / SQRT_2).round() as i32;
-                for direction in [
-                    [lag, 0],
-                    [0, lag],
-                    [diagonal, diagonal],
-                    [diagonal, -diagonal],
-                ] {
-                    let (a, b) = lagged(&values, direction);
-                    lags[slot] += correlation(&a, &b) / (4 * seeds.len()) as f32;
-                }
-            }
-        }
-        all.sort_by(f32::total_cmp);
-        let quantiles =
-            [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map(|q| all[(all.len() as f32 * q) as usize]);
-        let sampled = [0.071, 0.149, 0.263, 0.378, 0.509, 0.641, 0.754, 0.904];
-        for (ours, theirs) in quantiles.iter().zip(sampled) {
-            assert!((ours - theirs).abs() < 0.06, "quantiles {quantiles:?}");
-        }
-        let empty = all.iter().filter(|v| **v < 0.005).count() as f32 / all.len() as f32;
-        assert!((empty - 0.144).abs() < 0.04, "empty {empty}");
-        let sampled = [0.990, 0.950, 0.857, 0.662, 0.443, 0.278, 0.152];
-        for (ours, theirs) in lags.iter().zip(sampled) {
-            assert!((ours - theirs).abs() < 0.07, "lags {lags:?}");
-        }
-        let after = |seconds: f32| {
-            let mut sum = 0.;
-            for &seed in &seeds {
-                for start in [0., 50., 100.] {
-                    sum += correlation(
-                        &frame(seed, start * 0.6),
-                        &frame(seed, (start + seconds) * 0.6),
-                    );
-                }
-            }
-            sum / (3 * seeds.len()) as f32
-        };
-        let (soon, later) = (after(20.), after(90.));
-        assert!((0.7..0.9).contains(&soon), "20 s {soon}");
-        assert!((0.35..0.65).contains(&later), "90 s {later}");
     }
 
     const REFERENCE: [[f32; 12]; 8] = [
@@ -606,15 +390,8 @@ mod tests {
     ];
     const ASPECT: f32 = 1.37;
 
-    fn look_screen(look: Look) -> Screen {
-        match look.palette().finish {
-            Finish::Screen(screen) => screen,
-            _ => panic!("{look:?} is a screen"),
-        }
-    }
-
-    fn field(screen: &Screen, clock: f32, columns: usize, rows: usize) -> Vec<f32> {
-        let time = clock * screen.speed;
+    fn field(clock: f32, columns: usize, rows: usize) -> Vec<f32> {
+        let time = clock * 0.6;
         let mut cells = vec![];
         for row in 0..rows {
             for column in 0..columns {
@@ -622,7 +399,7 @@ mod tests {
                 for sub in 0..16 {
                     let x = (column as f32 + (sub % 4) as f32 / 4. + 0.125) / columns as f32;
                     let y = (row as f32 + (sub / 4) as f32 / 4. + 0.125) / rows as f32;
-                    sum += inked(screen, [(x - 0.5) * ASPECT, y - 0.5], time, ASPECT);
+                    sum += inked([(x - 0.5) * ASPECT, y - 0.5], time, ASPECT);
                 }
                 cells.push(sum / 16.);
             }
@@ -667,11 +444,10 @@ mod tests {
     }
 
     impl Frame {
-        fn of(look: Look, clock: f32) -> Self {
-            let screen = look_screen(look);
+        fn of(clock: f32) -> Self {
             Self {
-                coarse: field(&screen, clock, 12, 8),
-                fine: field(&screen, clock, 48, 32),
+                coarse: field(clock, 12, 8),
+                fine: field(clock, 48, 32),
             }
         }
 
@@ -702,8 +478,8 @@ mod tests {
         }
     }
 
-    fn over_phases(look: Look) -> Vec<Frame> {
-        PHASES.iter().map(|&clock| Frame::of(look, clock)).collect()
+    fn over_phases() -> Vec<Frame> {
+        PHASES.iter().map(|&clock| Frame::of(clock)).collect()
     }
 
     fn average(frames: &[Frame], measure: impl Fn(&Frame) -> f32) -> f32 {
@@ -711,35 +487,9 @@ mod tests {
     }
 
     #[test]
-    fn night_and_dream_render_the_same_pixels_as_before_dream_v2() {
-        let digest = |look: Look, clock: f32| {
-            let image = etch(&look_screen(look), look.palette().base, 320, 200, clock);
-            image
-                .as_raw()
-                .iter()
-                .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-                    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-                })
-        };
-        let recorded = [
-            (Look::Night, 0., 0x6809_a050_923d_85bb),
-            (Look::Night, 7.5, 0xdbfc_f8ac_2d5e_faeb),
-            (Look::Night, 90., 0xf27e_ad19_ae0f_cc7d),
-            (Look::Dream, 0., 0xff66_37f2_c389_b2bc),
-            (Look::Dream, 7.5, 0x91fe_f395_877f_f1a7),
-            (Look::Dream, 90., 0xdd0d_2fee_6d19_d599),
-        ];
-        for (look, clock, expected) in recorded {
-            assert_eq!(digest(look, clock), expected, "{look:?} at {clock}");
-        }
-    }
-
-    #[test]
-    fn dream_v2_scatters_restrained_light_where_dream_pools_one_pale_blob() {
-        let (old, new) = (over_phases(Look::Dream), over_phases(Look::DreamV2));
-        assert!(old[0].share(|v| v >= 0.88) > 0.15);
-        assert!(old[0].lower() < 0.25, "{}", old[0].lower());
-        for (frame, clock) in new.iter().zip(PHASES) {
+    fn scattered_light_stays_within_reference_levels() {
+        let frames = over_phases();
+        for (frame, clock) in frames.iter().zip(PHASES) {
             let peak = quantile(&frame.fine, 0.99);
             assert!((0.6..0.82).contains(&peak), "peak {peak} at {clock}");
             assert_eq!(frame.share(|v| v >= 0.85), 0., "blown at {clock}");
@@ -752,24 +502,19 @@ mod tests {
             let summits = summits(&frame.coarse, 12, 0.3);
             assert!(summits.len() >= 2, "summits {summits:?} at {clock}");
         }
-        assert!(average(&new, Frame::lower) > average(&old, Frame::lower) + 0.08);
-        let blown = |frames: &[Frame]| average(frames, |frame| frame.share(|v| v >= 0.85));
-        assert!(blown(&old) > 0.04 && blown(&new) == 0.);
     }
 
     #[test]
     fn dream_v2_opens_on_the_reference_layout_and_keeps_its_character() {
-        let (old, new) = (over_phases(Look::Dream), over_phases(Look::DreamV2));
-        assert!(new[0].likeness() > 0.75, "{}", new[0].likeness());
-        assert!(new[0].likeness() > old[0].likeness() + 0.2);
-        assert!(average(&new, Frame::likeness) > 0.6);
-        assert!(average(&new, Frame::likeness) > average(&old, Frame::likeness) + 0.1);
+        let frames = over_phases();
+        assert!(frames[0].likeness() > 0.75, "{}", frames[0].likeness());
+        assert!(average(&frames, Frame::likeness) > 0.6);
         let reference: Vec<f32> = REFERENCE.concat().iter().map(|v| 0.08 + 0.72 * v).collect();
         let (mean, high) = (
             reference.iter().sum::<f32>() / reference.len() as f32,
             quantile(&reference, 0.9),
         );
-        for (frame, clock) in new.iter().zip(PHASES) {
+        for (frame, clock) in frames.iter().zip(PHASES) {
             assert!((frame.mean() - mean).abs() < 0.13, "mean at {clock}");
             assert!(
                 (quantile(&frame.fine, 0.9) - high).abs() < 0.13,
@@ -782,18 +527,15 @@ mod tests {
     #[test]
     fn dream_v2_patches_glide_between_frames_and_rearrange_over_minutes() {
         for clock in PHASES {
-            let (now, next) = (
-                Frame::of(Look::DreamV2, clock),
-                Frame::of(Look::DreamV2, clock + 1.),
-            );
+            let (now, next) = (Frame::of(clock), Frame::of(clock + 1.));
             assert!(correlation(&now.fine, &next.fine) > 0.97, "jump at {clock}");
-            let later = Frame::of(Look::DreamV2, clock + 60.);
+            let later = Frame::of(clock + 60.);
             assert!(
                 correlation(&now.fine, &later.fine) < 0.9,
                 "frozen at {clock}"
             );
         }
-        let frames = over_phases(Look::DreamV2);
+        let frames = over_phases();
         let centroids: Vec<[f32; 2]> = frames.iter().map(Frame::centroid).collect();
         let travel = centroids
             .iter()

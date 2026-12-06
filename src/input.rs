@@ -1,4 +1,4 @@
-use crate::theme::{Surface, glyph};
+use crate::theme::{self, glyph};
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyBinding,
@@ -53,7 +53,6 @@ pub struct TextInput {
     content: SharedString,
     pub(crate) placeholder: SharedString,
     pub(crate) leading: Option<&'static str>,
-    pub(crate) surface: Surface,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -76,7 +75,6 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: placeholder.into(),
             leading: None,
-            surface: Surface::Glass,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -473,9 +471,8 @@ impl Element for TextElement {
         let selected_range = input.selected_range.clone();
         let cursor = input.cursor_offset();
         let style = window.text_style();
-        let surface = input.surface;
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), surface.fore(0x8c).into())
+            (input.placeholder.clone(), theme::fore(0x8c).into())
         } else {
             (content, style.color)
         };
@@ -526,7 +523,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    surface.text(),
+                    theme::text(),
                 )),
             )
         } else {
@@ -542,7 +539,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    surface.fore(0x40),
+                    theme::fore(0x40),
                 )),
                 None,
             )
@@ -599,8 +596,7 @@ impl Element for TextElement {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
-        let surface = self.surface;
-        let (border, fill) = surface.field(focused);
+        let (border, fill) = theme::field(focused);
         div()
             .id(self.label.clone())
             .role(Role::TextInput)
@@ -637,21 +633,20 @@ impl Render for TextInput {
             .rounded(px(10.))
             .border_1()
             .text_size(px(14.))
-            .text_color(surface.text())
+            .text_color(theme::text())
             .border_color(border)
             .bg(fill)
             .when(!focused, |field| {
                 field.hover(move |style| {
-                    let (border, fill) = surface.field_hover();
+                    let (border, fill) = theme::field_hover();
                     style.border_color(border).bg(fill)
                 })
             })
             .overflow_hidden()
-            .children(self.leading.map(|code| {
-                glyph(code)
-                    .text_size(px(13.))
-                    .text_color(surface.fore(0x99))
-            }))
+            .children(
+                self.leading
+                    .map(|code| glyph(code).text_size(px(13.)).text_color(theme::fore(0x99))),
+            )
             .child(
                 div()
                     .flex_1()
