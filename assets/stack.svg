@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="326" height="26" viewBox="0 0 326 26" role="img" aria-label="Rust 2024, GPUI, Windows x64">
+  <g fill="#242630" stroke="#454651">
+    <rect x=".5" y=".5" width="103" height="25" rx="6"/>
+    <rect x="111.5" y=".5" width="81" height="25" rx="6"/>
+    <rect x="200.5" y=".5" width="125" height="25" rx="6"/>
+  </g>
+  <g font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#f4f4f6">
+    <circle cx="14" cy="13" r="3" fill="#e5aa84"/>
+    <text x="25" y="17.5">Rust 2024</text>
+    <circle cx="125" cy="13" r="3" fill="#c1b2df"/>
+    <text x="136" y="17.5">GPUI</text>
+    <circle cx="214" cy="13" r="3" fill="#8fbfcd"/>
+    <text x="225" y="17.5">Windows x64</text>
+  </g>
+</svg>
