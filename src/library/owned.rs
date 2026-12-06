@@ -1,5 +1,5 @@
 use super::same_path;
-use sam_steam::{AppId, Steam};
+use sal_steam::{AppId, Steam};
 use std::path::Path;
 
 pub(super) trait OwnershipSource {

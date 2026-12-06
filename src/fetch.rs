@@ -33,7 +33,7 @@ pub fn store_asset(app: u32, name: &str) -> Fetched {
     let path = wide(&format!("/store_item_assets/steam/apps/{app}/{name}"));
     unsafe {
         let session = Handle(WinHttpOpen(
-            wide("SAM").as_ptr(),
+            wide("SAL").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             ptr::null(),
             ptr::null(),

@@ -96,7 +96,7 @@ impl Manager {
             div()
                 .text_size(px(15.))
                 .font_weight(FontWeight::BOLD)
-                .child("SAM"),
+                .child("SAL"),
         );
         bar = match (&self.editor, self.dialog.is_some()) {
             (_, true) => bar.child(wordmark).child(drag_region().flex_1()),
@@ -140,21 +140,14 @@ impl Manager {
                         .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                 )
                 .child(
-                    drag_region()
-                        .flex_1()
-                        .min_w(px(120.))
-                        .gap_3()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_size(px(15.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(editor.game.name.clone()),
-                        )
-                        .when(f32::from(window.viewport_size().width) >= 860., |title| {
-                            title.child(muted(format!("App {}", editor.game.id)).flex_none())
-                        }),
+                    drag_region().flex_1().min_w(px(120.)).child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(editor.game.name.clone()),
+                    ),
                 )
                 .child(
                     div()

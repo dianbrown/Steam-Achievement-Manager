@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use sam_steam::{AppId, FALLBACK_GAMES, GameKind, GameListEntry, Schema, Steam, steam_install_dir};
+use sal_steam::{AppId, FALLBACK_GAMES, GameKind, GameListEntry, Schema, Steam, steam_install_dir};
 
 fn cached_schema_apps() -> Vec<AppId> {
     let dir = steam_install_dir()
@@ -79,7 +79,7 @@ fn picker_session_reads_account_without_writes() {
             let mut steam = steam;
             steam.load_stats(Duration::from_millis(1))
         },
-        Err(sam_steam::Error::NoApp)
+        Err(sal_steam::Error::NoApp)
     ));
 }
 
@@ -96,7 +96,7 @@ fn game_session_reads_stats_without_writes() {
     if std::env::var("SteamAppId").ok().as_deref() != Some(expected_env.as_str()) {
         assert!(matches!(
             Steam::connect(Some(AppId(app))),
-            Err(sam_steam::Error::AppIdEnvMismatch { expected, .. }) if expected == AppId(app)
+            Err(sal_steam::Error::AppIdEnvMismatch { expected, .. }) if expected == AppId(app)
         ));
         let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
             .args([
@@ -105,7 +105,7 @@ fn game_session_reads_stats_without_writes() {
                 "--ignored",
                 "--nocapture",
             ])
-            .env("SAM_LIVE_APP", &expected_env)
+            .env("SAL_LIVE_APP", &expected_env)
             .env("SteamAppId", &expected_env)
             .status()
             .expect("spawn game session test");

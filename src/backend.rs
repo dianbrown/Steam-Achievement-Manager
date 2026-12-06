@@ -1,4 +1,4 @@
-use sam_steam::{AppId, GameStats, StatValue, Steam};
+use sal_steam::{AppId, GameStats, StatValue, Steam};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::Stdio;
@@ -100,7 +100,7 @@ fn exchange(app_id: u32, request: Request) -> Result<Reply, String> {
     if data.len() >= IPC_LIMIT {
         return Err("Too many edits for a single save.".into());
     }
-    let mut child = sam_steam::game_process(AppId(app_id))
+    let mut child = sal_steam::game_process(AppId(app_id))
         .map_err(message)?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -266,7 +266,7 @@ fn run_worker(app: AppId) -> Result<Reply, String> {
     let gui_pipe = gui_save_pipe(io::stdin().as_raw_handle()).unwrap_or(false);
     let request = read_message(io::stdin().lock())?;
     if matches!(request, Request::Save { .. }) && !gui_pipe {
-        return Err("Save changes from the SAM editor.".into());
+        return Err("Save changes from the SAL editor.".into());
     }
     let mut steam = Steam::connect(Some(app)).map_err(message)?;
     let id = account(&steam, app)?;
@@ -303,7 +303,7 @@ pub fn worker(app: AppId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sam_steam::{Bounds, MemoryStats, Schema, StatDef, StatKind};
+    use sal_steam::{Bounds, MemoryStats, Schema, StatDef, StatKind};
 
     fn fixture(permission: i32) -> (MemoryStats, GameStats) {
         let mut store = MemoryStats::default();
@@ -358,7 +358,7 @@ mod tests {
     #[test]
     fn editor_pipe_origin() {
         use std::os::windows::io::AsRawHandle;
-        const CHILD: &str = "SAM_TEST_PIPE_ORIGIN";
+        const CHILD: &str = "SAL_TEST_PIPE_ORIGIN";
         if env::var_os(CHILD).is_some() {
             assert!(gui_save_pipe(io::stdin().as_raw_handle()).unwrap());
             return;
