@@ -3,16 +3,19 @@
 mod backdrop;
 mod backend;
 mod covers;
+mod data;
 mod fetch;
 mod input;
 mod library;
 mod look;
+mod prefs;
 mod theme;
 mod view;
 
-use backdrop::{Backdrop, Field, Panes};
+use backdrop::{Backdrop, Field, Panes, Restyle};
 use backend::{Change, Entry, Value};
 use covers::{Cover, Covers, Hero};
+use data::Data;
 use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
@@ -124,6 +127,11 @@ impl Activity {
     }
 }
 
+struct Settings {
+    back: Option<FocusHandle>,
+    error: Option<SharedString>,
+}
+
 struct Discovery {
     games: Result<Vec<Game>, String>,
     root: Option<PathBuf>,
@@ -131,9 +139,8 @@ struct Discovery {
 }
 
 impl Discovery {
-    fn run(first_screen: usize) -> Self {
-        let games = library::discover();
-        let root = library::steam_dir();
+    fn run(data: &Data, first_screen: usize) -> Self {
+        let (games, root) = data.games();
         let covers = match (&games, &root) {
             (Ok(games), Some(root)) => {
                 let apps: Vec<u32> = games.iter().take(first_screen).map(|g| g.id).collect();
@@ -150,11 +157,14 @@ impl Discovery {
 }
 
 struct Manager {
+    data: Data,
     games: Vec<Game>,
     editor: Option<Editor>,
     search: Entity<TextInput>,
     stat: Entity<TextInput>,
     dialog: Option<Dialog>,
+    settings: Option<Settings>,
+    settings_focus: FocusHandle,
     validation: Option<String>,
     busy: Option<Activity>,
     message: String,
@@ -173,8 +183,11 @@ struct Manager {
     list_scroll: UniformListScrollHandle,
 }
 
+impl EventEmitter<Restyle> for Manager {}
+
 impl Manager {
     fn new(
+        data: Data,
         startup: JoinHandle<Discovery>,
         panes: Panes,
         window: &mut Window,
@@ -222,6 +235,7 @@ impl Manager {
                         _ => None,
                     };
                     this.dialog = Some(Dialog::Close(editing));
+                    this.settings = None;
                     window.focus(&this.dialog_focus, cx);
                     cx.notify();
                     false
@@ -232,11 +246,14 @@ impl Manager {
             .unwrap_or(true)
         });
         let mut manager = Self {
+            data,
             games: vec![],
             editor: None,
             search,
             stat,
             dialog: None,
+            settings: None,
+            settings_focus: cx.focus_handle(),
             validation: None,
             busy: None,
             message: String::new(),
@@ -256,6 +273,51 @@ impl Manager {
         };
         manager.discover(move || startup.join().expect("startup discovery"), cx);
         manager
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.settings.is_some() {
+            return;
+        }
+        self.settings = Some(Settings {
+            back: window.focused(cx),
+            error: None,
+        });
+        window.focus(&self.settings_focus, cx);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.take() else {
+            return;
+        };
+        window.focus(settings.back.as_ref().unwrap_or(&self.list_focus), cx);
+        cx.notify();
+    }
+
+    fn choose_look(&mut self, look: Look, cx: &mut Context<Self>) {
+        if look != theme::look() {
+            theme::adopt(look);
+            cx.emit(Restyle(look));
+            self.search.update(cx, |_, cx| cx.notify());
+            self.stat.update(cx, |_, cx| cx.notify());
+            let saved = cx
+                .background_spawn(async move { prefs::remember(prefs::folder().as_deref(), look) });
+            cx.spawn(async move |this, cx| {
+                let result = saved.await;
+                this.update(cx, |this, cx| {
+                    if let Some(settings) = &mut this.settings
+                        && theme::look() == look
+                    {
+                        settings.error = result.err().map(SharedString::from);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     fn dirty(&self) -> bool {
@@ -338,8 +400,14 @@ impl Manager {
         };
         for (id, source) in self.covers.start(|id| wanted.contains(&id)) {
             let root = self.covers.root();
-            let task =
-                cx.background_spawn(async move { covers::load(root.as_deref(), id, source) });
+            let offline = self.data.is_fixture() && source == covers::Source::Remote;
+            let task = cx.background_spawn(async move {
+                if offline {
+                    covers::Outcome::Offline
+                } else {
+                    covers::load(root.as_deref(), id, source)
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let outcome = task.await;
                 this.update(cx, |this, cx| {
@@ -356,7 +424,8 @@ impl Manager {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.discover(|| Discovery::run(0), cx);
+        let data = self.data.clone();
+        self.discover(move || Discovery::run(&data, 0), cx);
     }
 
     fn discover(
@@ -438,7 +507,8 @@ impl Manager {
         self.message.clear();
         self.load_failed = false;
         self.busy = Some(Activity::Load);
-        let task = cx.background_spawn(async move { backend::load(id) });
+        let data = self.data.clone();
+        let task = cx.background_spawn(async move { data.load(id) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -595,8 +665,10 @@ impl Manager {
         let id = e.game.id;
         self.busy = Some(Activity::Save);
         self.message.clear();
+        let data = self.data.clone();
         let task = cx.background_spawn(async move {
-            backend::save(id, account, changes).map_err(|message| (message, backend::load(id)))
+            data.save(id, account, changes)
+                .map_err(|message| (message, data.load(id)))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -637,9 +709,20 @@ fn main() {
     }
     let window_size = size(px(1040.), px(730.));
     let first_screen = view::tiles_on_screen(window_size);
-    let startup = thread::spawn(move || Discovery::run(first_screen));
-    let look = Look::chosen();
-    theme::adopt(look.palette().glass.tone);
+    let data = Data::chosen();
+    let title = if data.is_fixture() {
+        "Steam Achievement Manager (preview fixture)"
+    } else {
+        "Steam Achievement Manager"
+    };
+    let startup = {
+        let data = data.clone();
+        thread::spawn(move || Discovery::run(&data, first_screen))
+    };
+    let look = Look::requested(std::env::args_os())
+        .or_else(|| prefs::appearance(prefs::folder().as_deref()))
+        .unwrap_or(Look::Apricot);
+    theme::adopt(look);
     let field = thread::spawn(move || Field::new(look));
     gpui_platform::application().run(move |cx| {
         input::bind_keys(cx);
@@ -655,7 +738,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(640.), px(460.))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Steam Achievement Manager".into()),
+                    title: Some(title.into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),
@@ -663,9 +746,9 @@ fn main() {
             },
             |window, cx| {
                 let panes = Panes::default();
-                let manager = cx.new(|cx| Manager::new(startup, panes.clone(), window, cx));
+                let manager = cx.new(|cx| Manager::new(data, startup, panes.clone(), window, cx));
                 let field = field.join().expect("backdrop field");
-                cx.new(|cx| Backdrop::new(field, panes, manager.into(), window, cx))
+                cx.new(|cx| Backdrop::new(field, panes, manager, window, cx))
             },
         )
         .expect("Open SAM window");

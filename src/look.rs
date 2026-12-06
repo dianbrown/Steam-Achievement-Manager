@@ -1,7 +1,7 @@
 use crate::theme::Tone;
-use std::{env, ffi::OsString};
+use std::ffi::OsString;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Look {
     Apricot,
     Vermilion,
@@ -25,6 +25,7 @@ pub struct Glass {
     pub glint: u32,
     pub shine: f32,
     pub bend: f32,
+    pub halo: u8,
 }
 
 #[derive(Clone, Copy)]
@@ -83,13 +84,14 @@ const fn sway(x: f32, y: f32, period: f32, phase: f32) -> Sway {
     }
 }
 
-const fn smoked(veil: u32, glint: u32) -> Glass {
+const fn smoked(veil: u32, glint: u32, halo: u8) -> Glass {
     Glass {
         tone: Tone::Smoked,
         veil,
         glint,
         shine: 1.,
         bend: 12.,
+        halo,
     }
 }
 
@@ -99,6 +101,7 @@ const CLEAR: Glass = Glass {
     glint: 0xffffff,
     shine: 0.55,
     bend: 7.,
+    halo: 0xc7,
 };
 
 const fn photo(forms: &'static [Form]) -> Palette {
@@ -129,7 +132,7 @@ const DUNE_BREATHE: Sway = sway(0.035, 0.08, 46., 1.0);
 
 static APRICOT: Palette = Palette {
     base: 0x0d131c,
-    glass: smoked(0x0b111990, 0xffe6d2),
+    glass: smoked(0x0b111990, 0xffe6d2, 0x66),
     forms: &[
         Form {
             shape: Shape::Glow {
@@ -246,7 +249,7 @@ static APRICOT: Palette = Palette {
 
 static VERMILION: Palette = Palette {
     base: 0x0b1631,
-    glass: smoked(0x0a122678, 0xf3f0ff),
+    glass: smoked(0x0a122678, 0xf3f0ff, 0x66),
     forms: &[
         Form {
             shape: Shape::Glow {
@@ -332,7 +335,7 @@ static VERMILION: Palette = Palette {
 
 static STRATA: Palette = Palette {
     base: 0x25292a,
-    glass: smoked(0x1a1d1d8a, 0xfff1dc),
+    glass: smoked(0x1a1d1d8a, 0xfff1dc, 0x66),
     forms: &[
         Form {
             shape: Shape::Ribbon {
@@ -429,7 +432,7 @@ static STRATA: Palette = Palette {
 
 static CREAM: Palette = Palette {
     base: 0x1a2f45,
-    glass: smoked(0x10161fae, 0xfff0e6),
+    glass: smoked(0x10161fae, 0xfff0e6, 0x8c),
     forms: &[
         Form {
             shape: Shape::Glow {
@@ -578,7 +581,7 @@ static CREAM: Palette = Palette {
 
 static EMBER: Palette = Palette {
     base: 0x8a6040,
-    glass: smoked(0x1c19159a, 0xfff3e0),
+    glass: smoked(0x1c19159a, 0xfff3e0, 0x66),
     forms: &[
         Form {
             shape: Shape::Glow {
@@ -719,7 +722,6 @@ static LAVENDER: Palette = photo(&LAVENDER_PHOTO);
 static TIDE: Palette = photo(&TIDE_PHOTO);
 
 impl Look {
-    #[cfg(test)]
     pub const ALL: [Self; 8] = [
         Self::Apricot,
         Self::Vermilion,
@@ -731,11 +733,7 @@ impl Look {
         Self::Tide,
     ];
 
-    pub fn chosen() -> Self {
-        Self::parse(env::args_os(), env::var_os("SAM_LOOK"))
-    }
-
-    fn parse(args: impl IntoIterator<Item = OsString>, fallback: Option<OsString>) -> Self {
+    pub fn requested(args: impl IntoIterator<Item = OsString>) -> Option<Self> {
         let mut args = args.into_iter();
         let mut named = None;
         while let Some(arg) = args.next() {
@@ -748,13 +746,66 @@ impl Look {
                 named = Some(value.to_owned());
             }
         }
-        named
-            .or_else(|| fallback.map(|value| value.to_string_lossy().into_owned()))
-            .and_then(|name| Self::named(&name))
-            .unwrap_or(Self::Apricot)
+        named.and_then(|name| Self::named(&name))
     }
 
-    fn named(name: &str) -> Option<Self> {
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Apricot => "apricot",
+            Self::Vermilion => "vermilion",
+            Self::Strata => "strata",
+            Self::Cream => "cream",
+            Self::Ember => "ember",
+            Self::Original => "original",
+            Self::Lavender => "lavender",
+            Self::Tide => "tide",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Apricot => "Apricot Ink",
+            Self::Vermilion => "Vermilion Midnight",
+            Self::Strata => "Amber Strata",
+            Self::Cream => "Cream Lobes",
+            Self::Ember => "Ember Lagoon",
+            Self::Original => "Clear Photo",
+            Self::Lavender => "Lavender Photo",
+            Self::Tide => "Blue Photo",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Apricot => "Apricot dunes under smoked glass",
+            Self::Vermilion => "Red glow on a midnight field",
+            Self::Strata => "Amber bands over slate",
+            Self::Cream => "Cream light on deep blue",
+            Self::Ember => "Warm earth beside a teal lagoon",
+            Self::Original => "The SAM photo behind clear glass",
+            Self::Lavender => "The SAM photo with a lavender centre",
+            Self::Tide => "The SAM photo with a blue centre",
+        }
+    }
+
+    pub fn swatch(self) -> [u32; 2] {
+        match self {
+            Self::Apricot => [0xeebb90, 0x17263a],
+            Self::Vermilion => [0xee4a2f, 0x0b1631],
+            Self::Strata => [0xdcaa64, 0x25292a],
+            Self::Cream => [0xf6e8de, 0x1a2f45],
+            Self::Ember => [0xc97e44, 0x62cbc3],
+            Self::Original => [0xd9dde6, 0x6f87ab],
+            Self::Lavender => [0xb9a7d6, 0x6f87ab],
+            Self::Tide => [0x8fb4e0, 0x4a6a9c],
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "a" | "apricot" => Some(Self::Apricot),
             "b" | "vermilion" => Some(Self::Vermilion),
@@ -792,25 +843,31 @@ mod tests {
     }
 
     #[test]
-    fn preview_switch_picks_a_look_and_falls_back_to_apricot() {
-        assert_eq!(Look::parse(args(&["sam"]), None), Look::Apricot);
+    fn launch_switch_names_a_look_or_nothing() {
+        assert_eq!(Look::requested(args(&["sam"])), None);
         assert_eq!(
-            Look::parse(args(&["sam", "--look", "b"]), None),
-            Look::Vermilion
+            Look::requested(args(&["sam", "--look", "b"])),
+            Some(Look::Vermilion)
         );
         assert_eq!(
-            Look::parse(args(&["sam", "--look=Strata"]), None),
-            Look::Strata
+            Look::requested(args(&["sam", "--look=Strata"])),
+            Some(Look::Strata)
         );
+        assert_eq!(Look::requested(args(&["sam", "--look=x"])), None);
         assert_eq!(
-            Look::parse(args(&["sam"]), Some(OsString::from("c"))),
-            Look::Strata
+            Look::requested(args(&["sam", "--look", "h"])),
+            Some(Look::Tide)
         );
-        assert_eq!(
-            Look::parse(args(&["sam", "--look", "a"]), Some(OsString::from("c"))),
-            Look::Apricot
-        );
-        assert_eq!(Look::parse(args(&["sam", "--look=x"]), None), Look::Apricot);
-        assert_eq!(Look::parse(args(&["sam", "--look", "h"]), None), Look::Tide);
+    }
+
+    #[test]
+    fn every_look_has_a_distinct_stored_key_that_reads_back() {
+        for (index, look) in Look::ALL.into_iter().enumerate() {
+            assert_eq!(look.index(), index);
+            assert_eq!(Look::named(look.key()), Some(look));
+            assert!(!look.name().is_empty() && !look.summary().is_empty());
+        }
+        let keys: std::collections::HashSet<_> = Look::ALL.map(Look::key).into();
+        assert_eq!(keys.len(), Look::ALL.len());
     }
 }

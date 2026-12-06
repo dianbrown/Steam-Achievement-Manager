@@ -1,5 +1,5 @@
 use super::*;
-use crate::theme::{charcoal_bar, inset_ring, lift, segment, switch};
+use crate::theme::{charcoal_bar, inset_ring, legible, lift, segment, switch};
 
 const ROW_HEIGHT: f32 = 64.;
 
@@ -105,7 +105,7 @@ impl Manager {
         let statistics = editor.entries.len() - achievements;
         let tab = editor.tab;
         let mut header = row().flex_none().h(px(58.)).px(px(12.)).gap_2().child(
-            row()
+            legible(row())
                 .id("tabs")
                 .role(Role::TabList)
                 .p(px(3.))
@@ -281,7 +281,7 @@ impl Manager {
             .when(pending, |trailing| trailing.child(pill("Edited")))
             .when(entry.protected, |trailing| {
                 trailing.child(
-                    row()
+                    legible(row())
                         .gap_1()
                         .text_size(px(12.5))
                         .text_color(fore(0xb3))
@@ -311,15 +311,17 @@ impl Manager {
                 stack()
                     .flex_1()
                     .min_w_0()
+                    .items_start()
                     .gap(px(2.))
                     .child(
-                        div()
+                        legible(div())
+                            .max_w_full()
                             .truncate()
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name),
                     )
-                    .child(muted(detail).truncate()),
+                    .child(legible(muted(detail)).max_w_full().truncate()),
             )
             .child(trailing)
     }

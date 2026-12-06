@@ -4,13 +4,17 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use image::{Rgba, RgbaImage};
-use std::{cell::RefCell, f32::consts::TAU, rc::Rc, sync::Arc, thread, time::Duration};
+use std::{
+    cell::RefCell, collections::HashMap, f32::consts::TAU, rc::Rc, sync::Arc, thread,
+    time::Duration,
+};
 
 const CANVAS: (f32, f32) = (1.5, 1.);
 const GRAIN: u32 = 256;
 const LIGHT_GRAIN: f32 = 0.32;
 const GLINT: u32 = 128;
 const FRAME: Duration = Duration::from_millis(66);
+const IDLE: Duration = Duration::from_millis(250);
 const BANDS: usize = 8;
 const BAND: f32 = 1.75;
 
@@ -273,58 +277,80 @@ fn regions(
     .filter(|(mask, _)| !mask.is_empty())
 }
 
+pub struct Restyle(pub Look);
+
 pub struct Backdrop {
     field: Field,
+    fields: HashMap<Look, Field>,
     panes: Panes,
     content: AnyView,
     clock: f32,
-    ticking: bool,
-    moving: bool,
-    _activation: Subscription,
+    _restyle: Subscription,
 }
 
 impl Backdrop {
-    pub fn new(
+    pub fn new<V: Render + EventEmitter<Restyle>>(
         field: Field,
         panes: Panes,
-        content: AnyView,
+        content: Entity<V>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut backdrop = Self {
+        if animations_enabled() {
+            cx.spawn_in(window, async move |this, cx| {
+                let mut wait = FRAME;
+                loop {
+                    cx.background_executor().timer(wait).await;
+                    let Ok(moving) = this.update(cx, |this, cx| {
+                        let moving = in_foreground();
+                        if moving {
+                            this.clock += FRAME.as_secs_f32();
+                            cx.notify();
+                        }
+                        moving
+                    }) else {
+                        break;
+                    };
+                    wait = if moving { FRAME } else { IDLE };
+                }
+            })
+            .detach();
+        }
+        Self {
+            fields: HashMap::from([(field.look, field.clone())]),
             field,
             panes,
-            content,
-            clock: 0.,
-            ticking: false,
-            moving: animations_enabled(),
-            _activation: cx
-                .observe_window_activation(window, |this, window, cx| this.tick(window, cx)),
-        };
-        backdrop.tick(window, cx);
-        backdrop
+            _restyle: cx.subscribe(&content, |this, _, Restyle(look), cx| {
+                this.restyle(*look, cx)
+            }),
+            content: content.into(),
+            clock: std::env::var("SAM_CLOCK")
+                .ok()
+                .and_then(|clock| clock.parse::<f32>().ok())
+                .filter(|clock| clock.is_finite())
+                .unwrap_or(0.),
+        }
     }
+}
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ticking || !self.moving || !window.is_window_active() {
+impl Backdrop {
+    fn restyle(&mut self, look: Look, cx: &mut Context<Self>) {
+        if let Some(field) = self.fields.get(&look) {
+            self.field = field.clone();
+            cx.notify();
             return;
         }
-        self.ticking = true;
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(FRAME).await;
-                let running = this.update_in(cx, |this, window, cx| {
-                    this.ticking = window.is_window_active();
-                    if this.ticking {
-                        this.clock += FRAME.as_secs_f32();
-                        cx.notify();
-                    }
-                    this.ticking
-                });
-                if !matches!(running, Ok(true)) {
-                    break;
+        let built = cx.background_spawn(async move { Field::new(look) });
+        cx.spawn(async move |this, cx| {
+            let field = built.await;
+            this.update(cx, |this, cx| {
+                this.fields.insert(look, field.clone());
+                if crate::theme::look() == look {
+                    this.field = field;
+                    cx.notify();
                 }
-            }
+            })
+            .ok();
         })
         .detach();
     }
@@ -355,6 +381,16 @@ impl Render for Backdrop {
                     .cached(StyleRefinement::default().size_full()),
             )
     }
+}
+
+fn in_foreground() -> bool {
+    use windows_sys::Win32::{
+        System::Threading::GetCurrentProcessId,
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+    };
+    let mut owner = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut owner) };
+    owner == unsafe { GetCurrentProcessId() }
 }
 
 fn animations_enabled() -> bool {

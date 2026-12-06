@@ -17,7 +17,7 @@ use owned::{ActiveSteam, OwnershipSource};
 
 const KNOWN_TOOL_IDS: &[u32] = &[228980];
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Game {
     pub id: u32,
     pub name: String,

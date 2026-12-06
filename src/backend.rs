@@ -41,7 +41,7 @@ impl Value {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub key: String,
     pub name: String,
@@ -57,7 +57,7 @@ pub struct Change {
     pub value: Value,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub account: u64,
     pub entries: Vec<Entry>,

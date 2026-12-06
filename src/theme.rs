@@ -1,5 +1,6 @@
+use crate::look::Look;
 use gpui::{prelude::*, *};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub const INK: u32 = 0x10151f;
 pub const CHARCOAL: u32 = 0x1e1f24;
@@ -13,14 +14,37 @@ pub enum Tone {
     Clear,
 }
 
-static TONE: OnceLock<Tone> = OnceLock::new();
+static LOOK: AtomicUsize = AtomicUsize::new(0);
 
-pub fn adopt(tone: Tone) {
-    let _ = TONE.set(tone);
+pub fn adopt(look: Look) {
+    LOOK.store(look.index(), Ordering::Relaxed);
+}
+
+pub fn look() -> Look {
+    Look::ALL[LOOK.load(Ordering::Relaxed)]
 }
 
 fn clear_glass() -> bool {
-    TONE.get() == Some(&Tone::Clear)
+    look().palette().glass.tone == Tone::Clear
+}
+
+pub fn legible(text: Div) -> Div {
+    let alpha = look().palette().glass.halo;
+    if alpha == 0 {
+        return text;
+    }
+    text.rounded(px(10.)).shadow(vec![BoxShadow {
+        color: if clear_glass() {
+            white(alpha)
+        } else {
+            ink(alpha)
+        }
+        .into(),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(16.),
+        spread_radius: px(3.),
+        inset: false,
+    }])
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

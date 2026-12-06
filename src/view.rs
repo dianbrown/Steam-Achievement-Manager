@@ -9,6 +9,7 @@ use crate::{
 
 mod editor;
 mod grid;
+mod settings;
 
 pub(crate) use grid::tiles_on_screen;
 
@@ -136,6 +137,7 @@ impl Manager {
                         icon_button("refresh", "\u{e72c}", "Refresh library", Surface::Bar)
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     )
+                    .child(self.settings_button(cx))
                     .child(div().w(px(2.)))
             }
             (Some(editor), false) => bar
@@ -165,7 +167,9 @@ impl Manager {
                         .flex_basis(px(300.))
                         .min_w(px(170.))
                         .child(self.search.clone()),
-                ),
+                )
+                .child(self.settings_button(cx))
+                .child(div().w(px(2.))),
         };
         bar.children(window_controls(window))
     }
@@ -185,7 +189,9 @@ impl Manager {
                 true
             }
             "escape" => {
-                if self.dialog.is_some() {
+                if self.settings.is_some() {
+                    self.close_settings(window, cx);
+                } else if self.dialog.is_some() {
                     self.dismiss(window, cx);
                 } else if !self.search.read(cx).text().is_empty() {
                     self.clear_search(cx);
@@ -194,7 +200,16 @@ impl Manager {
                 }
                 true
             }
+            "," if modifiers.control && self.dialog.is_none() => {
+                if self.settings.is_some() {
+                    self.close_settings(window, cx);
+                } else {
+                    self.open_settings(window, cx);
+                }
+                true
+            }
             "f" if modifiers.control && self.dialog.is_none() => {
+                self.settings = None;
                 window.focus(&self.search.focus_handle(cx), cx);
                 true
             }
@@ -366,6 +381,10 @@ impl Render for Manager {
         } else {
             self.library_view(window, cx).into_any_element()
         };
+        let settings = self
+            .settings
+            .is_some()
+            .then(|| self.settings_view(window, cx));
         div()
             .relative()
             .size_full()
@@ -380,5 +399,6 @@ impl Render for Manager {
                     .child(self.top_bar(window, cx))
                     .child(content),
             )
+            .children(settings)
     }
 }
