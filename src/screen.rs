@@ -1,6 +1,9 @@
-use crate::look::Screen;
+use crate::look::{Light, Patch, Screen};
 use image::RgbaImage;
-use std::{f32::consts::SQRT_2, thread};
+use std::{
+    f32::consts::{SQRT_2, TAU},
+    thread,
+};
 
 const REACH: f32 = 0.62;
 const NARROWEST: f32 = 3.;
@@ -21,6 +24,14 @@ const BEAM_SWAY: f32 = 0.1;
 const BEAM_RATE: f32 = 0.1047;
 const BEAM_PHASE: f32 = -1.257;
 const BEAM_FALLOFF: [f32; 2] = [0.2, 1.05];
+const GRIT: f32 = 3.;
+const GAIN: f32 = 1.5;
+const VEIN: f32 = 1.2;
+const DUSK: f32 = 0.08;
+const WARP: f32 = 0.25;
+const PEAK: f32 = 0.74;
+const SWELL: f32 = 0.3;
+const PULSE: f32 = 0.2;
 
 #[derive(Clone, Copy)]
 struct Dot {
@@ -97,7 +108,7 @@ pub fn etch(screen: &Screen, ground: u32, width: u32, height: u32, clock: f32) -
             (x - bounds[0] / 2.) / bounds[1],
             (y - bounds[1] / 2.) / bounds[1],
         ];
-        let ink = inked(screen, at, time);
+        let ink = inked(screen, at, time, bounds[0] / bounds[1]);
         Dot {
             radius: REACH * lattice.pitch * ink.sqrt(),
             color: tinted(&ramp, ink),
@@ -132,11 +143,42 @@ pub fn etch(screen: &Screen, ground: u32, width: u32, height: u32, clock: f32) -
     RgbaImage::from_raw(width, height, pixels).expect("screen buffer matches its size")
 }
 
-fn inked(screen: &Screen, at: [f32; 2], time: f32) -> f32 {
-    let lit =
-        screen.ink * light(at, time, screen.scale, screen.seed) + screen.shaft * beam(at, time);
+fn inked(screen: &Screen, at: [f32; 2], time: f32, aspect: f32) -> f32 {
+    let lit = match screen.light {
+        Light::Shaft(shaft) => {
+            screen.ink * light(at, time, screen.scale, screen.seed) + shaft * beam(at, time)
+        }
+        Light::Patches(patches) => screen.ink * scattered(patches, screen, at, time, aspect),
+    };
     let dim = 1. - screen.fade * smoothstep(FADE_FROM, 1., at[1] + 0.5);
     (lit * dim).clamp(0., 1.)
+}
+
+fn scattered(patches: &[Patch], screen: &Screen, at: [f32; 2], time: f32, aspect: f32) -> f32 {
+    let seed = screen.seed;
+    let bent = [
+        at[0] + WARP * cloud(at, time, screen.scale, seed + 7),
+        at[1] + WARP * cloud(at, time, screen.scale, seed + 13),
+    ];
+    let glow: f32 = patches
+        .iter()
+        .map(|patch| shine(patch, bent, time, aspect))
+        .sum();
+    let grit = (1. + GRIT * cloud(at, time, screen.scale, seed)).max(0.);
+    let vein = (1. + VEIN * cloud(at, time, screen.scale / 2., seed + 29)).clamp(0., 1.);
+    PEAK * (1. - (-GAIN * glow * grit).exp()) * vein + DUSK * light(at, time, 1., seed)
+}
+
+fn shine(patch: &Patch, at: [f32; 2], time: f32, aspect: f32) -> f32 {
+    let turn = TAU * time / patch.period;
+    let center = [
+        patch.home[0] * aspect + patch.roam[0] * turn.sin(),
+        patch.home[1] + patch.roam[1] * (0.73 * turn).sin(),
+    ];
+    let size = patch.size * (1. + SWELL * (1.31 * turn).sin());
+    let strength = patch.strength * (1. + PULSE * (0.57 * turn).sin());
+    let distance = (at[0] - center[0]).hypot(at[1] - center[1]);
+    strength * (-(distance / size).powi(2)).exp()
 }
 
 fn light(at: [f32; 2], time: f32, scale: f32, seed: u32) -> f32 {
@@ -279,6 +321,7 @@ fn byte(color: [f32; 3]) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::look::{Finish, Look};
 
     fn frame(seed: u32, time: f32) -> Vec<f32> {
         let mut values = vec![];
@@ -318,7 +361,7 @@ mod tests {
         Screen {
             colors: [0x496e82, 0xbb5f4d, 0xf3d28e],
             scale: 1.,
-            shaft: 0.,
+            light: Light::Shaft(0.),
             speed: 0.6,
             dots,
             ink: 0.5,
@@ -419,26 +462,34 @@ mod tests {
     #[test]
     fn fade_darkens_only_below_the_top_quarter_and_the_shaft_adds_after_ink() {
         let screen = Screen {
-            shaft: 0.7,
+            light: Light::Shaft(0.7),
             fade: 0.64,
             ink: 0.86,
             ..night(161.)
         };
         for at in [[-0.4, -0.45], [0.1, -0.3], [0.3, -0.26]] {
-            let bright = inked(&Screen { fade: 0., ..screen }, at, 9.);
-            assert_eq!(inked(&screen, at, 9.), bright);
+            let bright = inked(&Screen { fade: 0., ..screen }, at, 9., 1.5);
+            assert_eq!(inked(&screen, at, 9., 1.5), bright);
         }
         let low = [0.2, 0.45];
-        let raw = (screen.ink * light(low, 9., 1., 21) + screen.shaft * beam(low, 9.)).min(1.);
+        let raw = (screen.ink * light(low, 9., 1., 21) + 0.7 * beam(low, 9.)).min(1.);
         let dimmed = 1. - screen.fade * smoothstep(FADE_FROM, 1., 0.95);
-        assert!((inked(&screen, low, 9.) - raw * dimmed).abs() < 1e-6);
+        assert!((inked(&screen, low, 9., 1.5) - raw * dimmed).abs() < 1e-6);
         let open = Screen { fade: 0., ..screen };
         let core = [-0.21, -0.4];
         assert!(beam(core, 0.) > 0.85 * BEAM, "{}", beam(core, 0.));
         assert!(beam([0.6, -0.4], 0.) < 0.02);
-        let dark = inked(&Screen { shaft: 0., ..open }, core, 0.);
-        let lit = inked(&open, core, 0.);
-        assert!((lit - (dark + open.shaft * beam(core, 0.)).min(1.)).abs() < 1e-6);
+        let dark = inked(
+            &Screen {
+                light: Light::Shaft(0.),
+                ..open
+            },
+            core,
+            0.,
+            1.5,
+        );
+        let lit = inked(&open, core, 0., 1.5);
+        assert!((lit - (dark + 0.7 * beam(core, 0.)).min(1.)).abs() < 1e-6);
     }
 
     #[test]
@@ -525,5 +576,242 @@ mod tests {
         let (soon, later) = (after(20.), after(90.));
         assert!((0.7..0.9).contains(&soon), "20 s {soon}");
         assert!((0.35..0.65).contains(&later), "90 s {later}");
+    }
+
+    const REFERENCE: [[f32; 12]; 8] = [
+        [
+            0.08, 0.14, 0.31, 0.49, 0.67, 0.92, 0.95, 0.79, 0.73, 0.87, 0.66, 0.53,
+        ],
+        [
+            0.08, 0.09, 0.21, 0.35, 0.43, 0.64, 0.95, 1.00, 0.86, 0.93, 0.58, 0.24,
+        ],
+        [
+            0.06, 0.11, 0.15, 0.23, 0.29, 0.52, 0.92, 0.93, 0.80, 0.51, 0.52, 0.29,
+        ],
+        [
+            0.14, 0.19, 0.19, 0.22, 0.30, 0.51, 0.87, 0.64, 0.47, 0.40, 0.40, 0.28,
+        ],
+        [
+            0.32, 0.31, 0.39, 0.40, 0.47, 0.37, 0.29, 0.25, 0.27, 0.30, 0.29, 0.20,
+        ],
+        [
+            0.35, 0.40, 0.44, 0.44, 0.38, 0.25, 0.13, 0.10, 0.12, 0.14, 0.16, 0.11,
+        ],
+        [
+            0.34, 0.35, 0.34, 0.34, 0.35, 0.27, 0.14, 0.06, 0.03, 0.04, 0.05, 0.05,
+        ],
+        [
+            0.27, 0.28, 0.27, 0.26, 0.27, 0.19, 0.09, 0.05, 0.01, 0.00, 0.00, 0.01,
+        ],
+    ];
+    const ASPECT: f32 = 1.37;
+
+    fn look_screen(look: Look) -> Screen {
+        match look.palette().finish {
+            Finish::Screen(screen) => screen,
+            _ => panic!("{look:?} is a screen"),
+        }
+    }
+
+    fn field(screen: &Screen, clock: f32, columns: usize, rows: usize) -> Vec<f32> {
+        let time = clock * screen.speed;
+        let mut cells = vec![];
+        for row in 0..rows {
+            for column in 0..columns {
+                let mut sum = 0.;
+                for sub in 0..16 {
+                    let x = (column as f32 + (sub % 4) as f32 / 4. + 0.125) / columns as f32;
+                    let y = (row as f32 + (sub / 4) as f32 / 4. + 0.125) / rows as f32;
+                    sum += inked(screen, [(x - 0.5) * ASPECT, y - 0.5], time, ASPECT);
+                }
+                cells.push(sum / 16.);
+            }
+        }
+        cells
+    }
+
+    fn quantile(values: &[f32], q: f32) -> f32 {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        sorted[((sorted.len() - 1) as f32 * q) as usize]
+    }
+
+    fn summits(cells: &[f32], columns: usize, floor: f32) -> Vec<[usize; 2]> {
+        let rows = cells.len() / columns;
+        let mut found = vec![];
+        for row in 0..rows {
+            for column in 0..columns {
+                let value = cells[row * columns + column];
+                let highest = (-1..=1i32).all(|dr| {
+                    (-1..=1i32).all(|dc| {
+                        let (r, c) = (row as i32 + dr, column as i32 + dc);
+                        (dr, dc) == (0, 0)
+                            || !(0..rows as i32).contains(&r)
+                            || !(0..columns as i32).contains(&c)
+                            || cells[(r * columns as i32 + c) as usize] < value
+                    })
+                });
+                if highest && value >= floor {
+                    found.push([column, row]);
+                }
+            }
+        }
+        found
+    }
+
+    const PHASES: [f32; 8] = [0., 20., 45., 80., 130., 200., 300., 450.];
+
+    struct Frame {
+        coarse: Vec<f32>,
+        fine: Vec<f32>,
+    }
+
+    impl Frame {
+        fn of(look: Look, clock: f32) -> Self {
+            let screen = look_screen(look);
+            Self {
+                coarse: field(&screen, clock, 12, 8),
+                fine: field(&screen, clock, 48, 32),
+            }
+        }
+
+        fn likeness(&self) -> f32 {
+            correlation(&self.coarse, &REFERENCE.concat())
+        }
+
+        fn mean(&self) -> f32 {
+            self.fine.iter().sum::<f32>() / self.fine.len() as f32
+        }
+
+        fn share(&self, test: impl Fn(f32) -> bool) -> f32 {
+            self.fine.iter().filter(|v| test(**v)).count() as f32 / self.fine.len() as f32
+        }
+
+        fn lower(&self) -> f32 {
+            self.fine[self.fine.len() / 2..].iter().sum::<f32>() / self.fine.iter().sum::<f32>()
+        }
+
+        fn centroid(&self) -> [f32; 2] {
+            let total: f32 = self.fine.iter().sum();
+            let mut at = [0., 0.];
+            for (cell, value) in self.fine.iter().enumerate() {
+                at[0] += (cell % 48) as f32 / 48. * value / total;
+                at[1] += (cell / 48) as f32 / 32. * value / total;
+            }
+            at
+        }
+    }
+
+    fn over_phases(look: Look) -> Vec<Frame> {
+        PHASES.iter().map(|&clock| Frame::of(look, clock)).collect()
+    }
+
+    fn average(frames: &[Frame], measure: impl Fn(&Frame) -> f32) -> f32 {
+        frames.iter().map(measure).sum::<f32>() / frames.len() as f32
+    }
+
+    #[test]
+    fn night_and_dream_render_the_same_pixels_as_before_dream_v2() {
+        let digest = |look: Look, clock: f32| {
+            let image = etch(&look_screen(look), look.palette().base, 320, 200, clock);
+            image
+                .as_raw()
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                    (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+                })
+        };
+        let recorded = [
+            (Look::Night, 0., 0x6809_a050_923d_85bb),
+            (Look::Night, 7.5, 0xdbfc_f8ac_2d5e_faeb),
+            (Look::Night, 90., 0xf27e_ad19_ae0f_cc7d),
+            (Look::Dream, 0., 0xff66_37f2_c389_b2bc),
+            (Look::Dream, 7.5, 0x91fe_f395_877f_f1a7),
+            (Look::Dream, 90., 0xdd0d_2fee_6d19_d599),
+        ];
+        for (look, clock, expected) in recorded {
+            assert_eq!(digest(look, clock), expected, "{look:?} at {clock}");
+        }
+    }
+
+    #[test]
+    fn dream_v2_scatters_restrained_light_where_dream_pools_one_pale_blob() {
+        let (old, new) = (over_phases(Look::Dream), over_phases(Look::DreamV2));
+        assert!(old[0].share(|v| v >= 0.88) > 0.15);
+        assert!(old[0].lower() < 0.25, "{}", old[0].lower());
+        for (frame, clock) in new.iter().zip(PHASES) {
+            let peak = quantile(&frame.fine, 0.99);
+            assert!((0.6..0.82).contains(&peak), "peak {peak} at {clock}");
+            assert_eq!(frame.share(|v| v >= 0.85), 0., "blown at {clock}");
+            let valleys = frame.share(|v| v < 0.15);
+            assert!(
+                (0.1..0.45).contains(&valleys),
+                "valleys {valleys} at {clock}"
+            );
+            assert!(frame.lower() > 0.22, "lower {} at {clock}", frame.lower());
+            let summits = summits(&frame.coarse, 12, 0.3);
+            assert!(summits.len() >= 2, "summits {summits:?} at {clock}");
+        }
+        assert!(average(&new, Frame::lower) > average(&old, Frame::lower) + 0.08);
+        let blown = |frames: &[Frame]| average(frames, |frame| frame.share(|v| v >= 0.85));
+        assert!(blown(&old) > 0.04 && blown(&new) == 0.);
+    }
+
+    #[test]
+    fn dream_v2_opens_on_the_reference_layout_and_keeps_its_character() {
+        let (old, new) = (over_phases(Look::Dream), over_phases(Look::DreamV2));
+        assert!(new[0].likeness() > 0.75, "{}", new[0].likeness());
+        assert!(new[0].likeness() > old[0].likeness() + 0.2);
+        assert!(average(&new, Frame::likeness) > 0.6);
+        assert!(average(&new, Frame::likeness) > average(&old, Frame::likeness) + 0.1);
+        let reference: Vec<f32> = REFERENCE.concat().iter().map(|v| 0.08 + 0.72 * v).collect();
+        let (mean, high) = (
+            reference.iter().sum::<f32>() / reference.len() as f32,
+            quantile(&reference, 0.9),
+        );
+        for (frame, clock) in new.iter().zip(PHASES) {
+            assert!((frame.mean() - mean).abs() < 0.13, "mean at {clock}");
+            assert!(
+                (quantile(&frame.fine, 0.9) - high).abs() < 0.13,
+                "high at {clock}"
+            );
+            assert!(frame.likeness() > 0.4, "likeness at {clock}");
+        }
+    }
+
+    #[test]
+    fn dream_v2_patches_glide_between_frames_and_rearrange_over_minutes() {
+        for clock in PHASES {
+            let (now, next) = (
+                Frame::of(Look::DreamV2, clock),
+                Frame::of(Look::DreamV2, clock + 1.),
+            );
+            assert!(correlation(&now.fine, &next.fine) > 0.97, "jump at {clock}");
+            let later = Frame::of(Look::DreamV2, clock + 60.);
+            assert!(
+                correlation(&now.fine, &later.fine) < 0.9,
+                "frozen at {clock}"
+            );
+        }
+        let frames = over_phases(Look::DreamV2);
+        let centroids: Vec<[f32; 2]> = frames.iter().map(Frame::centroid).collect();
+        let travel = centroids
+            .iter()
+            .flat_map(|a| {
+                centroids
+                    .iter()
+                    .map(move |b| (a[0] - b[0]).hypot(a[1] - b[1]))
+            })
+            .fold(0., f32::max);
+        assert!(travel > 0.1, "{travel}");
+        let brightest: std::collections::HashSet<usize> = frames
+            .iter()
+            .map(|frame| {
+                (0..frame.coarse.len())
+                    .max_by(|a, b| frame.coarse[*a].total_cmp(&frame.coarse[*b]))
+                    .expect("cells")
+            })
+            .collect();
+        assert!(brightest.len() >= 4, "{brightest:?}");
     }
 }

@@ -14,6 +14,7 @@ pub enum Look {
     Gradient,
     Night,
     Dream,
+    DreamV2,
     Sail,
 }
 
@@ -42,12 +43,27 @@ pub enum Finish {
 pub struct Screen {
     pub colors: [u32; 3],
     pub scale: f32,
-    pub shaft: f32,
+    pub light: Light,
     pub speed: f32,
     pub dots: f32,
     pub ink: f32,
     pub fade: f32,
     pub seed: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Light {
+    Shaft(f32),
+    Patches(&'static [Patch]),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Patch {
+    pub home: [f32; 2],
+    pub roam: [f32; 2],
+    pub period: f32,
+    pub size: f32,
+    pub strength: f32,
 }
 
 pub struct Glass {
@@ -805,7 +821,7 @@ const fn night(colors: [u32; 3]) -> Finish {
     Finish::Screen(Screen {
         colors,
         scale: 1.,
-        shaft: 0.7,
+        light: Light::Shaft(0.7),
         speed: 0.6,
         dots: 161.,
         ink: 0.86,
@@ -826,12 +842,51 @@ static DREAM: Palette = Palette {
     base: 0x253e32,
     glass: smoked(0x16231e90, 0xf6e2da, 0x66),
     motion: Motion::Drift,
-    finish: night([0x45687d, 0xbb604d, 0xf0d6cc]),
+    finish: night(DREAMSCAPE),
+    forms: &[],
+};
+
+const DREAMSCAPE: [u32; 3] = [0x45687d, 0xbb604d, 0xf0d6cc];
+
+const fn patch(home: [f32; 2], roam: [f32; 2], period: f32, size: f32, strength: f32) -> Patch {
+    Patch {
+        home,
+        roam,
+        period,
+        size,
+        strength,
+    }
+}
+
+static DREAM_V2_PATCHES: [Patch; 7] = [
+    patch([0.12, -0.3], [0.14, 0.1], 70., 0.3, 1.5),
+    patch([0.3, -0.42], [-0.12, 0.12], 53., 0.22, 1.1),
+    patch([-0.02, -0.4], [0.12, -0.1], 61., 0.2, 0.9),
+    patch([0.04, -0.06], [-0.14, 0.1], 44., 0.17, 1.),
+    patch([-0.28, 0.17], [0.12, -0.1], 66., 0.28, 1.2),
+    patch([-0.42, 0.3], [0.1, -0.12], 49., 0.26, 1.),
+    patch([0.38, -0.15], [-0.12, 0.14], 57., 0.17, 0.6),
+];
+
+static DREAM_V2: Palette = Palette {
+    base: 0x253e32,
+    glass: smoked(0x16231e90, 0xf6e2da, 0x66),
+    motion: Motion::Drift,
+    finish: Finish::Screen(Screen {
+        colors: DREAMSCAPE,
+        scale: 0.6,
+        light: Light::Patches(&DREAM_V2_PATCHES),
+        speed: 0.6,
+        dots: 161.,
+        ink: 1.,
+        fade: 0.2,
+        seed: 21,
+    }),
     forms: &[],
 };
 
 impl Look {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Apricot,
         Self::Vermilion,
         Self::Strata,
@@ -843,6 +898,7 @@ impl Look {
         Self::Gradient,
         Self::Night,
         Self::Dream,
+        Self::DreamV2,
         Self::Sail,
     ];
 
@@ -879,6 +935,7 @@ impl Look {
             Self::Gradient => "gradient",
             Self::Night => "night",
             Self::Dream => "dream",
+            Self::DreamV2 => "dream-v2",
             Self::Sail => "sail",
         }
     }
@@ -896,6 +953,7 @@ impl Look {
             Self::Gradient => "Grain Gradient",
             Self::Night => "Night Screen",
             Self::Dream => "Dream Screen",
+            Self::DreamV2 => "Dream Screen V2",
             Self::Sail => "Dreamscape",
         }
     }
@@ -913,6 +971,7 @@ impl Look {
             Self::Gradient => "Still peach light on grainy navy",
             Self::Night => "Moving light behind a dot screen",
             Self::Dream => "Dreamscape colours behind a dot screen",
+            Self::DreamV2 => "Drifting Dreamscape light behind a dot screen",
             Self::Sail => "Still sail on a grainy sunset sea",
         }
     }
@@ -930,6 +989,7 @@ impl Look {
             Self::Gradient => [0xf4a46c, 0x14243a],
             Self::Night => [0xf3d28e, 0x102f2e],
             Self::Dream => [0xbb604d, 0x45687d],
+            Self::DreamV2 => [0xbb604d, 0x253e32],
             Self::Sail => [0xa55c5d, 0x253e32],
         }
     }
@@ -947,6 +1007,7 @@ impl Look {
             "i" | "gradient" => Some(Self::Gradient),
             "j" | "night" => Some(Self::Night),
             "k" | "dream" => Some(Self::Dream),
+            "m" | "dream-v2" => Some(Self::DreamV2),
             "l" | "sail" | "dreamscape" => Some(Self::Sail),
             _ => None,
         }
@@ -965,6 +1026,7 @@ impl Look {
             Self::Gradient => &GRADIENT,
             Self::Night => &NIGHT,
             Self::Dream => &DREAM,
+            Self::DreamV2 => &DREAM_V2,
             Self::Sail => &SAIL,
         }
     }
@@ -972,7 +1034,7 @@ impl Look {
 
 #[cfg(test)]
 mod tests {
-    use super::{Finish, Look, Motion, Screen};
+    use super::{Finish, Light, Look, Motion, Screen};
     use std::ffi::OsString;
 
     fn args(list: &[&str]) -> Vec<OsString> {
@@ -999,6 +1061,14 @@ mod tests {
             Look::requested(args(&["sam", "--look=night"])),
             Some(Look::Night)
         );
+        assert_eq!(
+            Look::requested(args(&["sam", "--look=dream-v2"])),
+            Some(Look::DreamV2)
+        );
+        assert_eq!(
+            Look::requested(args(&["sam", "--look", "m"])),
+            Some(Look::DreamV2)
+        );
     }
 
     #[test]
@@ -1022,7 +1092,7 @@ mod tests {
         let night = Screen {
             colors: [0x496e82, 0xbb5f4d, 0xf3d28e],
             scale: 1.,
-            shaft: 0.7,
+            light: Light::Shaft(0.7),
             speed: 0.6,
             dots: 161.,
             ink: 0.86,
@@ -1042,7 +1112,17 @@ mod tests {
             night
         );
         assert_ne!(dream.colors, night.colors);
-        for look in [Look::Night, Look::Dream] {
+        let Finish::Screen(dream_v2) = Look::DreamV2.palette().finish else {
+            panic!("Dream Screen V2 is a screen");
+        };
+        assert_eq!(dream_v2.colors, dream.colors);
+        assert_eq!(dream_v2.dots, dream.dots);
+        assert_eq!(Look::DreamV2.palette().base, Look::Dream.palette().base);
+        let Light::Patches(patches) = dream_v2.light else {
+            panic!("Dream Screen V2 is lit by patches");
+        };
+        assert!(patches.len() >= 5);
+        for look in [Look::Night, Look::Dream, Look::DreamV2] {
             assert!(look.palette().forms.is_empty());
         }
         for look in &Look::ALL[..8] {
