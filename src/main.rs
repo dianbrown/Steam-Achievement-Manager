@@ -9,6 +9,7 @@ mod input;
 mod library;
 mod look;
 mod prefs;
+mod screen;
 mod theme;
 mod view;
 

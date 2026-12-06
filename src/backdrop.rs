@@ -1,6 +1,7 @@
 use crate::{
     covers::render,
-    look::{Finish, Form, Look, Motion, Photo, Shape},
+    look::{Finish, Form, Look, Motion, Photo, Screen, Shape},
+    screen::etch,
 };
 use gpui::{prelude::*, *};
 use image::{Rgba, RgbaImage};
@@ -17,9 +18,6 @@ const FRAME: Duration = Duration::from_millis(66);
 const IDLE: Duration = Duration::from_millis(250);
 const BANDS: usize = 8;
 const BAND: f32 = 1.75;
-const PITCHES: std::ops::RangeInclusive<u32> = 3..=16;
-const SCREEN_TILE: u32 = 240;
-const SCREEN_GAP: f32 = 0.9;
 const BLEED: u32 = 1;
 
 #[derive(Clone, Copy)]
@@ -80,7 +78,6 @@ pub struct Field {
     forms: Arc<[Sprite]>,
     glints: [Sprite; 2],
     grain: Sprite,
-    screens: Arc<[Sprite]>,
 }
 
 #[derive(Clone)]
@@ -141,6 +138,55 @@ fn footprint(
     (clip.map_or(image, |clip| clip.intersect(&image)), source)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Proof {
+    screen: Screen,
+    ground: u32,
+    size: [u32; 2],
+    clock: f32,
+}
+
+#[derive(Clone, Default)]
+pub struct Plate(Rc<RefCell<Option<Etched>>>);
+
+struct Etched {
+    proof: Proof,
+    image: Sprite,
+}
+
+impl Plate {
+    fn print(&self, proof: Proof, window: &mut Window) -> Sprite {
+        let mut etched = self.0.borrow_mut();
+        if let Some(shown) = etched.as_ref()
+            && shown.proof == proof
+        {
+            return shown.image.clone();
+        }
+        let [width, height] = proof.size;
+        let image = Sprite::new(etch(
+            &proof.screen,
+            proof.ground,
+            width,
+            height,
+            proof.clock,
+        ));
+        let fresh = Etched {
+            proof,
+            image: image.clone(),
+        };
+        if let Some(stale) = etched.replace(fresh) {
+            let _ = window.drop_image(stale.image.0);
+        }
+        image
+    }
+
+    fn clear(&self, window: &mut Window) {
+        if let Some(stale) = self.0.borrow_mut().take() {
+            let _ = window.drop_image(stale.image.0);
+        }
+    }
+}
+
 impl Field {
     pub fn new(look: Look) -> Self {
         let palette = look.palette();
@@ -161,51 +207,53 @@ impl Field {
                 Sprite::new(glint(palette.glass.glint, strength * palette.glass.shine))
             }),
             grain: Sprite::new(grain(GRAIN)),
-            screens: match palette.finish {
-                Finish::Screen(screen) => PITCHES
-                    .map(|pitch| Sprite::new(dot_screen(palette.base, screen.ink, pitch)))
-                    .collect(),
-                Finish::Grain | Finish::Native => Arc::new([]),
-            },
         }
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, clock: f32, panes: &[Pane], window: &mut Window) {
+    fn paint(
+        &self,
+        bounds: Bounds<Pixels>,
+        clock: f32,
+        panes: &[Pane],
+        plate: &Plate,
+        window: &mut Window,
+    ) {
         let palette = self.look.palette();
-        let placed = arrange(palette.forms, bounds, clock);
+        let layers: Vec<(Sprite, Bounds<Pixels>)> = match palette.finish {
+            Finish::Screen(screen) => {
+                let physical = bounds
+                    .size
+                    .map(|side| (f32::from(side) * window.scale_factor()).round().max(1.) as u32);
+                let proof = Proof {
+                    screen,
+                    ground: palette.base,
+                    size: [physical.width, physical.height],
+                    clock,
+                };
+                vec![(plate.print(proof, window), bounds)]
+            }
+            Finish::Grain | Finish::Native => {
+                plate.clear(window);
+                self.forms
+                    .iter()
+                    .cloned()
+                    .zip(arrange(palette.forms, bounds, clock))
+                    .collect()
+            }
+        };
         window.paint_quad(fill(bounds, rgb(palette.base)));
-        for (sprite, rect) in self.forms.iter().zip(&placed) {
+        for (sprite, rect) in &layers {
             sprite.paint(window, *rect, None, px(0.));
         }
-        if let Finish::Screen(screen) = palette.finish {
-            let shade = |alpha: f32| rgba(palette.base << 8 | (alpha * 255.).round() as u32);
-            window.paint_quad(fill(
-                bounds,
-                linear_gradient(
-                    180.,
-                    linear_color_stop(shade(0.), 0.35),
-                    linear_color_stop(shade(screen.fade), 1.),
-                ),
-            ));
-            let pitch = (f32::from(bounds.size.height) * window.scale_factor() / screen.dots)
-                .round()
-                .clamp(*PITCHES.start() as f32, *PITCHES.end() as f32)
-                as u32;
-            tiled(
-                window,
-                &self.screens[(pitch - PITCHES.start()) as usize],
-                bounds,
-            );
-        }
         for pane in panes {
-            self.lens(*pane, &placed, window);
+            self.lens(*pane, &layers, window);
         }
         if palette.finish == Finish::Grain {
             tiled(window, &self.grain, bounds);
         }
     }
 
-    fn lens(&self, pane: Pane, placed: &[Bounds<Pixels>], window: &mut Window) {
+    fn lens(&self, pane: Pane, layers: &[(Sprite, Bounds<Pixels>)], window: &mut Window) {
         let palette = self.look.palette();
         let veil = pane.veil.over(palette.glass.veil);
         window.paint_quad(fill(pane.bounds, veil).corner_radii(pane.radius));
@@ -221,9 +269,9 @@ impl Field {
                 half.width / (half.width + shift),
                 half.height / (half.height + shift),
             );
-            let bent: Vec<Bounds<Pixels>> = placed
+            let bent: Vec<(&Sprite, Bounds<Pixels>)> = layers
                 .iter()
-                .map(|rect| squeezed(*rect, center, squeeze))
+                .map(|(sprite, rect)| (sprite, squeezed(*rect, center, squeeze)))
                 .collect();
             let glints = self.glints(pane.bounds, band);
             for (mask, rounded) in regions(pane.bounds, rect, radius, depth) {
@@ -236,7 +284,7 @@ impl Field {
                         pane.bounds.dilate(px(2.))
                     };
                     window.paint_quad(fill(area, rgb(palette.base)).corner_radii(corner));
-                    for (sprite, image) in self.forms.iter().zip(&bent) {
+                    for (sprite, image) in &bent {
                         sprite.paint(window, *image, clip, corner);
                     }
                     window.paint_quad(fill(area, veil).corner_radii(corner));
@@ -360,6 +408,7 @@ pub struct Backdrop {
     field: Field,
     fields: HashMap<Look, Field>,
     panes: Panes,
+    plate: Plate,
     content: AnyView,
     clock: f32,
     _restyle: Subscription,
@@ -397,6 +446,7 @@ impl Backdrop {
             fields: HashMap::from([(field.look, field.clone())]),
             field,
             panes,
+            plate: Plate::default(),
             _restyle: cx.subscribe(&content, |this, _, Restyle(look), cx| {
                 this.restyle(*look, cx)
             }),
@@ -437,6 +487,7 @@ impl Render for Backdrop {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let field = self.field.clone();
         let panes = self.panes.clone();
+        let plate = self.plate.clone();
         let clock = self.clock;
         div()
             .relative()
@@ -446,7 +497,7 @@ impl Render for Backdrop {
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         let panes = panes.0.borrow().clone();
-                        field.paint(bounds, clock, &panes, window);
+                        field.paint(bounds, clock, &panes, &plate, window);
                     },
                 )
                 .absolute()
@@ -718,23 +769,6 @@ fn glint(color: u32, strength: f32) -> RgbaImage {
     })
 }
 
-fn screen_side(pitch: u32) -> u32 {
-    pitch * (SCREEN_TILE / pitch)
-}
-
-fn dot_screen(ground: u32, ink: f32, pitch: u32) -> RgbaImage {
-    let color = channels(ground);
-    let cell = pitch as f32;
-    let radius = 0.5 * cell * ink.sqrt();
-    let side = screen_side(pitch);
-    RgbaImage::from_fn(side, side, |column, row| {
-        let offset = |at: u32| (at % pitch) as f32 + 0.5 - cell / 2.;
-        let distance = offset(column).hypot(offset(row));
-        let dot = (radius - distance + 0.5).clamp(0., 1.);
-        pixel(color, SCREEN_GAP * (1. - dot))
-    })
-}
-
 fn grain(side: u32) -> RgbaImage {
     let mut state = 0x9e37_79b9_u32;
     let mut next = move || {
@@ -756,9 +790,8 @@ fn grain(side: u32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::{
-        BAND, BANDS, BLEED, Field, LIGHT_GRAIN, PITCHES, SCREEN_GAP, Sprite, advances, arrange,
-        bordered, curve, dot_screen, footprint, grain, lightness, photo, screen_side, shade,
-        softened, squeezed,
+        BAND, BANDS, BLEED, Field, LIGHT_GRAIN, Sprite, advances, arrange, bordered, curve,
+        footprint, grain, lightness, photo, shade, softened, squeezed,
     };
     use crate::look::{Look, Motion, Photo, Shape};
     use gpui::{Bounds, Pixels, point, px, size};
@@ -868,8 +901,8 @@ mod tests {
                                 assert_stays_inside(sprite, image, Some(rect), scale);
                             }
                         }
-                        let tiles = field.screens.iter().chain([&field.grain]);
-                        for tile in tiles {
+                        {
+                            let tile = &field.grain;
                             let side = px(tile.texels().width as f32 / scale);
                             for step in 0..6 {
                                 let at = side * step as f32;
@@ -919,33 +952,6 @@ mod tests {
         assert!(!advances(Look::Sail.palette().motion, true));
         assert!(advances(Look::Night.palette().motion, true));
         assert!(advances(Look::Dream.palette().motion, true));
-    }
-
-    #[test]
-    fn dot_screens_open_crisp_round_holes_on_whole_pixels() {
-        for pitch in PITCHES {
-            let tile = dot_screen(0x102f2e, 0.86, pitch);
-            let side = screen_side(pitch);
-            assert_eq!(tile.dimensions(), (side, side));
-            assert_eq!(side % pitch, 0);
-            assert!(side >= 200);
-            let gap = (SCREEN_GAP * 255.).round() as u8;
-            for cell in [0, pitch, side - pitch] {
-                let center = tile.get_pixel(cell + pitch / 2, cell + pitch / 2);
-                assert!(center[3] <= 30, "pitch {pitch} center alpha {}", center[3]);
-                let corner = tile.get_pixel(cell, cell)[3];
-                if pitch >= 6 {
-                    assert_eq!(corner, gap, "pitch {pitch} corner");
-                } else {
-                    assert!(corner >= center[3] + 90, "pitch {pitch} corner {corner}");
-                }
-                assert_eq!(&center.0[..3], &[0x10, 0x2f, 0x2e]);
-            }
-            if pitch >= 6 {
-                let partial = tile.pixels().filter(|p| p[3] > 2 && p[3] < gap - 2).count();
-                assert!(partial * 2 < (side * side) as usize, "pitch {pitch} blurs");
-            }
-        }
     }
 
     #[test]
