@@ -7,21 +7,19 @@ mod data;
 mod fetch;
 mod input;
 mod library;
-mod look;
-mod prefs;
+mod screen;
 mod theme;
 mod view;
 
-use backdrop::{Backdrop, Field, Panes, Restyle};
+use backdrop::{Backdrop, Field, Panes};
 use backend::{Change, Entry, Value};
 use covers::{Cover, Covers, Hero};
 use data::Data;
 use gpui::{prelude::*, *};
 use input::{Submitted, TextInput};
 use library::Game;
-use look::Look;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     ops::Range,
     path::PathBuf,
     thread::{self, JoinHandle},
@@ -100,11 +98,10 @@ enum Artwork {
 }
 
 impl Artwork {
-    fn release(&mut self, window: Option<&mut Window>, cx: &mut App) {
+    fn release(&mut self, window: &mut Window, cx: &mut App) {
         if let Self::Shown(hero) = std::mem::replace(self, Self::Absent) {
-            let mut window = window;
             for image in hero.images() {
-                cx.drop_image(image, window.as_deref_mut());
+                cx.drop_image(image, Some(window));
             }
         }
     }
@@ -125,12 +122,6 @@ impl Activity {
             Self::Save => "Saving changes…",
         }
     }
-}
-
-struct Settings {
-    back: Option<FocusHandle>,
-    error: Option<SharedString>,
-    scroll: ScrollHandle,
 }
 
 struct Discovery {
@@ -164,8 +155,6 @@ struct Manager {
     search: Entity<TextInput>,
     stat: Entity<TextInput>,
     dialog: Option<Dialog>,
-    settings: Option<Settings>,
-    settings_focus: FocusHandle,
     validation: Option<String>,
     busy: Option<Activity>,
     message: String,
@@ -184,8 +173,6 @@ struct Manager {
     list_scroll: UniformListScrollHandle,
 }
 
-impl EventEmitter<Restyle> for Manager {}
-
 impl Manager {
     fn new(
         data: Data,
@@ -197,7 +184,6 @@ impl Manager {
         let search = cx.new(|cx| {
             let mut field = TextInput::new("Search", "Search by name or App ID", cx);
             field.leading = Some("\u{e721}");
-            field.surface = theme::Surface::Bar;
             field
         });
         let stat = cx.new(|cx| TextInput::new("Statistic value", "Value", cx));
@@ -211,7 +197,7 @@ impl Manager {
         })
         .detach();
         cx.subscribe_in(&search, window, |this, _, _: &Submitted, window, cx| {
-            this.open_search(cx);
+            this.open_search(window, cx);
             if this.editor.is_some() {
                 window.focus(&this.list_focus, cx);
             }
@@ -236,7 +222,6 @@ impl Manager {
                         _ => None,
                     };
                     this.dialog = Some(Dialog::Close(editing));
-                    this.settings = None;
                     window.focus(&this.dialog_focus, cx);
                     cx.notify();
                     false
@@ -253,8 +238,6 @@ impl Manager {
             search,
             stat,
             dialog: None,
-            settings: None,
-            settings_focus: cx.focus_handle(),
             validation: None,
             busy: None,
             message: String::new(),
@@ -274,54 +257,6 @@ impl Manager {
         };
         manager.discover(move || startup.join().expect("startup discovery"), cx);
         manager
-    }
-
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.settings.is_some() {
-            return;
-        }
-        let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(theme::look().index());
-        self.settings = Some(Settings {
-            back: window.focused(cx),
-            error: None,
-            scroll,
-        });
-        window.focus(&self.settings_focus, cx);
-        cx.notify();
-    }
-
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(settings) = self.settings.take() else {
-            return;
-        };
-        window.focus(settings.back.as_ref().unwrap_or(&self.list_focus), cx);
-        cx.notify();
-    }
-
-    fn choose_look(&mut self, look: Look, cx: &mut Context<Self>) {
-        if look != theme::look() {
-            theme::adopt(look);
-            cx.emit(Restyle(look));
-            self.search.update(cx, |_, cx| cx.notify());
-            self.stat.update(cx, |_, cx| cx.notify());
-            let saved = cx
-                .background_spawn(async move { prefs::remember(prefs::folder().as_deref(), look) });
-            cx.spawn(async move |this, cx| {
-                let result = saved.await;
-                this.update(cx, |this, cx| {
-                    if let Some(settings) = &mut this.settings
-                        && theme::look() == look
-                    {
-                        settings.error = result.err().map(SharedString::from);
-                        cx.notify();
-                    }
-                })
-                .ok();
-            })
-            .detach();
-        }
-        cx.notify();
     }
 
     fn dirty(&self) -> bool {
@@ -391,18 +326,13 @@ impl Manager {
     }
 
     fn pump_covers(&mut self, cx: &mut Context<Self>) {
-        let wanted: HashSet<u32> = if self.editor.is_none() {
-            let columns = self.columns.max(1);
-            let end = (self.shown_rows.end * columns).min(self.visible.len());
-            let start = (self.shown_rows.start * columns).min(end);
-            self.visible[start..end]
-                .iter()
-                .map(|&index| self.games[index].id)
-                .collect()
-        } else {
-            HashSet::new()
-        };
-        for (id, source) in self.covers.start(|id| wanted.contains(&id)) {
+        let columns = self.columns.max(1);
+        let end = (self.shown_rows.end * columns).min(self.visible.len());
+        let start = (self.shown_rows.start * columns).min(end);
+        let visible = &self.visible[start..end];
+        for (id, source) in self.covers.start(|id| {
+            self.editor.is_none() && visible.iter().any(|&index| self.games[index].id == id)
+        }) {
             let root = self.covers.root();
             let offline = self.data.is_fixture() && source == covers::Source::Remote;
             let task = cx.background_spawn(async move {
@@ -466,7 +396,7 @@ impl Manager {
         cx.notify();
     }
 
-    fn open_search(&mut self, cx: &mut Context<Self>) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editor.is_some() || self.busy.is_some() {
             return;
         }
@@ -482,13 +412,13 @@ impl Manager {
                     id,
                     name: format!("App {id}"),
                 });
-            self.open(game, cx);
+            self.open(game, window, cx);
         } else if self.visible.len() == 1 {
-            self.open(self.games[self.visible[0]].clone(), cx);
+            self.open(self.games[self.visible[0]].clone(), window, cx);
         }
     }
 
-    fn open(&mut self, game: Game, cx: &mut Context<Self>) {
+    fn open(&mut self, game: Game, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -498,7 +428,7 @@ impl Manager {
             .as_ref()
             .is_none_or(|editor| editor.game.id != id)
         {
-            self.load_artwork(id, cx);
+            self.load_artwork(id, window, cx);
         }
         self.editor = Some(Editor {
             game,
@@ -536,8 +466,8 @@ impl Manager {
         .detach();
     }
 
-    fn load_artwork(&mut self, id: u32, cx: &mut Context<Self>) {
-        self.artwork.release(None, cx);
+    fn load_artwork(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.artwork.release(window, cx);
         self.artwork = Artwork::Loading;
         let root = self.covers.root();
         let hero =
@@ -566,7 +496,7 @@ impl Manager {
 
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let opened = self.editor.take().map(|editor| editor.game.id);
-        self.artwork.release(Some(window), cx);
+        self.artwork.release(window, cx);
         self.dialog = None;
         self.message.clear();
         self.load_failed = false;
@@ -612,7 +542,7 @@ impl Manager {
             return;
         }
         let Some(e) = &mut self.editor else {
-            self.open(self.games[index].clone(), cx);
+            self.open(self.games[index].clone(), window, cx);
             window.focus(&self.list_focus, cx);
             return;
         };
@@ -723,11 +653,7 @@ fn main() {
         let data = data.clone();
         thread::spawn(move || Discovery::run(&data, first_screen))
     };
-    let look = Look::requested(std::env::args_os())
-        .or_else(|| prefs::appearance(prefs::folder().as_deref()))
-        .unwrap_or(Look::Apricot);
-    theme::adopt(look);
-    let field = thread::spawn(move || Field::new(look));
+    let field = thread::spawn(Field::new);
     gpui_platform::application().run(move |cx| {
         input::bind_keys(cx);
         cx.on_window_closed(|cx, _| {

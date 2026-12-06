@@ -11,6 +11,7 @@ default-members = [".", "steam_backend"]
 resolver = "3"
 
 [dependencies]
+rayon = "1"
 sam-steam = { path = "steam_backend" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
