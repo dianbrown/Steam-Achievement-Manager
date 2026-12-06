@@ -1,6 +1,6 @@
 use crate::{
     covers::render,
-    look::{Form, Look, Photo, Shape},
+    look::{Finish, Form, Look, Motion, Photo, Shape},
 };
 use gpui::{prelude::*, *};
 use image::{Rgba, RgbaImage};
@@ -17,6 +17,9 @@ const FRAME: Duration = Duration::from_millis(66);
 const IDLE: Duration = Duration::from_millis(250);
 const BANDS: usize = 8;
 const BAND: f32 = 1.75;
+const PITCHES: std::ops::RangeInclusive<u32> = 3..=16;
+const SCREEN_TILE: u32 = 240;
+const SCREEN_GAP: f32 = 0.9;
 
 #[derive(Clone, Copy)]
 pub enum Veil {
@@ -76,6 +79,7 @@ pub struct Field {
     forms: Arc<[Arc<RenderImage>]>,
     glints: [Arc<RenderImage>; 2],
     grain: Arc<RenderImage>,
+    screens: Arc<[Arc<RenderImage>]>,
 }
 
 impl Field {
@@ -97,6 +101,12 @@ impl Field {
             glints: [1., 0.38]
                 .map(|strength| render(glint(palette.glass.glint, strength * palette.glass.shine))),
             grain: render(grain(GRAIN)),
+            screens: match palette.finish {
+                Finish::Screen(screen) => PITCHES
+                    .map(|pitch| render(dot_screen(palette.base, screen.ink, pitch)))
+                    .collect(),
+                Finish::Grain | Finish::Native => Arc::new([]),
+            },
         }
     }
 
@@ -116,24 +126,28 @@ impl Field {
         for (sprite, rect) in self.forms.iter().zip(&placed) {
             layer(window, sprite, *rect, None, px(0.));
         }
+        if let Finish::Screen(screen) = palette.finish {
+            let shade = |alpha: f32| rgba(palette.base << 8 | (alpha * 255.).round() as u32);
+            window.paint_quad(fill(
+                bounds,
+                linear_gradient(
+                    180.,
+                    linear_color_stop(shade(0.), 0.35),
+                    linear_color_stop(shade(screen.fade), 1.),
+                ),
+            ));
+            let pitch = (f32::from(bounds.size.height) * window.scale_factor() / screen.dots)
+                .round()
+                .clamp(*PITCHES.start() as f32, *PITCHES.end() as f32)
+                as u32;
+            let tile = &self.screens[(pitch - PITCHES.start()) as usize];
+            tiled(window, tile, bounds, screen_side(pitch));
+        }
         for pane in panes {
             self.lens(*pane, &placed, window);
         }
-        let tile = px(GRAIN as f32 / window.scale_factor());
-        let mut y = bounds.top();
-        while y < bounds.bottom() {
-            let mut x = bounds.left();
-            while x < bounds.right() {
-                layer(
-                    window,
-                    &self.grain,
-                    Bounds::new(point(x, y), size(tile, tile)),
-                    None,
-                    px(0.),
-                );
-                x += tile;
-            }
-            y += tile;
+        if palette.finish == Finish::Grain {
+            tiled(window, &self.grain, bounds, GRAIN);
         }
     }
 
@@ -199,6 +213,25 @@ impl Field {
             1 => vec![(soft, lead)],
             _ => vec![],
         }
+    }
+}
+
+fn tiled(window: &mut Window, sprite: &Arc<RenderImage>, bounds: Bounds<Pixels>, side: u32) {
+    let tile = px(side as f32 / window.scale_factor());
+    let mut y = bounds.top();
+    while y < bounds.bottom() {
+        let mut x = bounds.left();
+        while x < bounds.right() {
+            layer(
+                window,
+                sprite,
+                Bounds::new(point(x, y), size(tile, tile)),
+                None,
+                px(0.),
+            );
+            x += tile;
+        }
+        y += tile;
     }
 }
 
@@ -302,7 +335,7 @@ impl Backdrop {
                 loop {
                     cx.background_executor().timer(wait).await;
                     let Ok(moving) = this.update(cx, |this, cx| {
-                        let moving = in_foreground();
+                        let moving = advances(this.field.look.palette().motion, in_foreground());
                         if moving {
                             this.clock += FRAME.as_secs_f32();
                             cx.notify();
@@ -377,6 +410,10 @@ impl Render for Backdrop {
             )
             .child(self.content.clone())
     }
+}
+
+fn advances(motion: Motion, foreground: bool) -> bool {
+    foreground && motion == Motion::Drift
 }
 
 fn in_foreground() -> bool {
@@ -504,14 +541,25 @@ fn shade(form: &Form) -> RgbaImage {
 }
 
 fn photo(treatment: Photo) -> RgbaImage {
-    let image = image::load_from_memory_with_format(
-        include_bytes!("../assets/backdrop.png"),
-        image::ImageFormat::Png,
-    )
-    .expect("bundled backdrop decodes")
-    .to_rgba8();
+    let (bytes, format): (&[u8], _) = match treatment {
+        Photo::Gradient => (
+            include_bytes!("../assets/gradient.jpg"),
+            image::ImageFormat::Jpeg,
+        ),
+        Photo::Sail => (
+            include_bytes!("../assets/sail.jpg"),
+            image::ImageFormat::Jpeg,
+        ),
+        Photo::Intact | Photo::Lavender | Photo::Tide => (
+            include_bytes!("../assets/backdrop.png"),
+            image::ImageFormat::Png,
+        ),
+    };
+    let image = image::load_from_memory_with_format(bytes, format)
+        .expect("bundled backdrop decodes")
+        .to_rgba8();
     let target = match treatment {
-        Photo::Intact => return image,
+        Photo::Intact | Photo::Gradient | Photo::Sail => return image,
         Photo::Lavender => corner_violet(&image),
         Photo::Tide => surrounding_blue(&image),
     };
@@ -626,6 +674,23 @@ fn glint(color: u32, strength: f32) -> RgbaImage {
     })
 }
 
+fn screen_side(pitch: u32) -> u32 {
+    pitch * (SCREEN_TILE / pitch)
+}
+
+fn dot_screen(ground: u32, ink: f32, pitch: u32) -> RgbaImage {
+    let color = channels(ground);
+    let cell = pitch as f32;
+    let radius = 0.5 * cell * ink.sqrt();
+    let side = screen_side(pitch);
+    RgbaImage::from_fn(side, side, |column, row| {
+        let offset = |at: u32| (at % pitch) as f32 + 0.5 - cell / 2.;
+        let distance = offset(column).hypot(offset(row));
+        let dot = (radius - distance + 0.5).clamp(0., 1.);
+        pixel(color, SCREEN_GAP * (1. - dot))
+    })
+}
+
 fn grain(side: u32) -> RgbaImage {
     let mut state = 0x9e37_79b9_u32;
     let mut next = move || {
@@ -646,8 +711,60 @@ fn grain(side: u32) -> RgbaImage {
 
 #[cfg(test)]
 mod tests {
-    use super::{LIGHT_GRAIN, curve, grain, lightness, photo, shade, softened};
-    use crate::look::{Look, Photo, Shape};
+    use super::{
+        LIGHT_GRAIN, PITCHES, SCREEN_GAP, advances, curve, dot_screen, grain, lightness, photo,
+        screen_side, shade, softened,
+    };
+    use crate::look::{Look, Motion, Photo, Shape};
+
+    #[test]
+    fn only_drifting_looks_advance_and_only_while_foreground() {
+        assert!(advances(Motion::Drift, true));
+        assert!(!advances(Motion::Drift, false));
+        assert!(!advances(Motion::Still, true));
+        assert!(!advances(Motion::Still, false));
+        assert!(!advances(Look::Gradient.palette().motion, true));
+        assert!(!advances(Look::Sail.palette().motion, true));
+        assert!(advances(Look::Night.palette().motion, true));
+        assert!(advances(Look::Dream.palette().motion, true));
+    }
+
+    #[test]
+    fn dot_screens_open_crisp_round_holes_on_whole_pixels() {
+        for pitch in PITCHES {
+            let tile = dot_screen(0x102f2e, 0.86, pitch);
+            let side = screen_side(pitch);
+            assert_eq!(tile.dimensions(), (side, side));
+            assert_eq!(side % pitch, 0);
+            assert!(side >= 200);
+            let gap = (SCREEN_GAP * 255.).round() as u8;
+            for cell in [0, pitch, side - pitch] {
+                let center = tile.get_pixel(cell + pitch / 2, cell + pitch / 2);
+                assert!(center[3] <= 30, "pitch {pitch} center alpha {}", center[3]);
+                let corner = tile.get_pixel(cell, cell)[3];
+                if pitch >= 6 {
+                    assert_eq!(corner, gap, "pitch {pitch} corner");
+                } else {
+                    assert!(corner >= center[3] + 90, "pitch {pitch} corner {corner}");
+                }
+                assert_eq!(&center.0[..3], &[0x10, 0x2f, 0x2e]);
+            }
+            if pitch >= 6 {
+                let partial = tile.pixels().filter(|p| p[3] > 2 && p[3] < gap - 2).count();
+                assert!(partial * 2 < (side * side) as usize, "pitch {pitch} blurs");
+            }
+        }
+    }
+
+    #[test]
+    fn wallpapers_decode_to_the_backdrop_aspect() {
+        for treatment in [Photo::Gradient, Photo::Sail] {
+            let image = photo(treatment);
+            let (width, height) = image.dimensions();
+            assert!(height >= 700, "{height}");
+            assert!((width as f32 / height as f32 - 1.5).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn grain_is_fine_monochrome_noise_that_leans_dark_without_hiding_the_field() {

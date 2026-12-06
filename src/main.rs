@@ -130,6 +130,7 @@ impl Activity {
 struct Settings {
     back: Option<FocusHandle>,
     error: Option<SharedString>,
+    scroll: ScrollHandle,
 }
 
 struct Discovery {
@@ -279,9 +280,12 @@ impl Manager {
         if self.dialog.is_some() || self.settings.is_some() {
             return;
         }
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(theme::look().index());
         self.settings = Some(Settings {
             back: window.focused(cx),
             error: None,
+            scroll,
         });
         window.focus(&self.settings_focus, cx);
         cx.notify();

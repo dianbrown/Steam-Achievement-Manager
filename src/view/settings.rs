@@ -57,6 +57,9 @@ impl Manager {
             _ => return,
         };
         if let Some(target) = target {
+            if let Some(settings) = &self.settings {
+                settings.scroll.scroll_to_item(target);
+            }
             self.choose_look(Look::ALL[target], cx);
         }
         window.prevent_default();
@@ -109,11 +112,17 @@ impl Manager {
             .settings
             .as_ref()
             .and_then(|settings| settings.error.clone());
+        let scroll = self
+            .settings
+            .as_ref()
+            .map(|settings| settings.scroll.clone())
+            .unwrap_or_default();
         let panel = self
             .panes
             .pane(20., Veil::Dialog)
             .w(px(372.))
             .max_w_full()
+            .max_h_full()
             .flex()
             .flex_col()
             .gap_1()
@@ -150,6 +159,9 @@ impl Manager {
                     .aria_label("Appearance")
                     .track_focus(&self.settings_focus)
                     .tab_index(0)
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     .rounded(px(12.))
                     .on_key_down(cx.listener(Self::on_settings_key))
                     .children(

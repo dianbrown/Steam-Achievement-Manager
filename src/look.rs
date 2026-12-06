@@ -11,12 +11,38 @@ pub enum Look {
     Original,
     Lavender,
     Tide,
+    Gradient,
+    Night,
+    Dream,
+    Sail,
 }
 
 pub struct Palette {
     pub base: u32,
     pub glass: Glass,
     pub forms: &'static [Form],
+    pub motion: Motion,
+    pub finish: Finish,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Motion {
+    Drift,
+    Still,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Finish {
+    Grain,
+    Native,
+    Screen(Screen),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Screen {
+    pub dots: f32,
+    pub ink: f32,
+    pub fade: f32,
 }
 
 pub struct Glass {
@@ -33,6 +59,8 @@ pub enum Photo {
     Intact,
     Lavender,
     Tide,
+    Gradient,
+    Sail,
 }
 
 pub struct Form {
@@ -109,6 +137,8 @@ const fn photo(forms: &'static [Form]) -> Palette {
         base: 0x6f87ab,
         glass: CLEAR,
         forms,
+        motion: Motion::Drift,
+        finish: Finish::Grain,
     }
 }
 
@@ -132,6 +162,8 @@ const DUNE_BREATHE: Sway = sway(0.035, 0.08, 46., 1.0);
 
 static APRICOT: Palette = Palette {
     base: 0x0d131c,
+    motion: Motion::Drift,
+    finish: Finish::Grain,
     glass: smoked(0x0b111990, 0xffe6d2, 0x66),
     forms: &[
         Form {
@@ -249,6 +281,8 @@ static APRICOT: Palette = Palette {
 
 static VERMILION: Palette = Palette {
     base: 0x0b1631,
+    motion: Motion::Drift,
+    finish: Finish::Grain,
     glass: smoked(0x0a122678, 0xf3f0ff, 0x66),
     forms: &[
         Form {
@@ -335,6 +369,8 @@ static VERMILION: Palette = Palette {
 
 static STRATA: Palette = Palette {
     base: 0x25292a,
+    motion: Motion::Drift,
+    finish: Finish::Grain,
     glass: smoked(0x1a1d1d8a, 0xfff1dc, 0x66),
     forms: &[
         Form {
@@ -432,6 +468,8 @@ static STRATA: Palette = Palette {
 
 static CREAM: Palette = Palette {
     base: 0x1a2f45,
+    motion: Motion::Drift,
+    finish: Finish::Grain,
     glass: smoked(0x10161fae, 0xfff0e6, 0x8c),
     forms: &[
         Form {
@@ -581,6 +619,8 @@ static CREAM: Palette = Palette {
 
 static EMBER: Palette = Palette {
     base: 0x8a6040,
+    motion: Motion::Drift,
+    finish: Finish::Grain,
     glass: smoked(0x1c19159a, 0xfff3e0, 0x66),
     forms: &[
         Form {
@@ -721,8 +761,233 @@ static ORIGINAL: Palette = photo(&ORIGINAL_PHOTO);
 static LAVENDER: Palette = photo(&LAVENDER_PHOTO);
 static TIDE: Palette = photo(&TIDE_PHOTO);
 
+const fn wallpaper(treatment: Photo) -> [Form; 1] {
+    [Form {
+        shape: Shape::Photo(treatment),
+        inner: 0,
+        outer: 0,
+        alpha: 1.,
+        rect: [0., 0., 1.5, 1.],
+        drift: STILL,
+        breathe: STILL,
+        taper: 0.,
+        texels: [0, 0],
+    }]
+}
+
+const STILL: Sway = sway(0., 0., 1., 0.);
+
+static GRADIENT_PHOTO: [Form; 1] = wallpaper(Photo::Gradient);
+static SAIL_PHOTO: [Form; 1] = wallpaper(Photo::Sail);
+
+static GRADIENT: Palette = Palette {
+    base: 0x14243a,
+    glass: smoked(0x0d162490, 0xffe6d2, 0x66),
+    forms: &GRADIENT_PHOTO,
+    motion: Motion::Still,
+    finish: Finish::Native,
+};
+
+static SAIL: Palette = Palette {
+    base: 0x253e32,
+    glass: smoked(0x16231e90, 0xf6e2da, 0x66),
+    forms: &SAIL_PHOTO,
+    motion: Motion::Still,
+    finish: Finish::Native,
+};
+
+const SCREEN: Screen = Screen {
+    dots: 161.,
+    ink: 0.86,
+    fade: 0.64,
+};
+const SPEED: f32 = 0.6;
+const SHAFT: f32 = 0.7;
+
+const fn light(period: f32) -> f32 {
+    period / SPEED
+}
+
+const DIAGONAL: [[f32; 2]; 3] = [[0., 0.08], [0.5, 0.5], [1., 0.92]];
+
+static NIGHT: Palette = Palette {
+    base: 0x102f2e,
+    glass: smoked(0x0a1d1c90, 0xfff0d8, 0x66),
+    motion: Motion::Drift,
+    finish: Finish::Screen(SCREEN),
+    forms: &[
+        Form {
+            shape: Shape::Glow {
+                power: 0.8,
+                core: 1.2,
+            },
+            inner: 0x496e82,
+            outer: 0x2c5058,
+            alpha: 0.8,
+            rect: [-0.45, -0.25, 1.1, 1.0],
+            drift: sway(0.08, 0.06, light(19.), 0.4),
+            breathe: sway(0.08, 0.07, light(15.), 1.1),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 0.7,
+                core: 1.1,
+            },
+            inner: 0xbb5f4d,
+            outer: 0x7a4840,
+            alpha: 0.95,
+            rect: [-0.2, 0.35, 1.0, 0.75],
+            drift: sway(0.1, 0.06, light(17.), 2.3),
+            breathe: sway(0.09, 0.08, light(13.), 0.2),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 0.75,
+                core: 1.0,
+            },
+            inner: 0xd88a6a,
+            outer: 0xbb5f4d,
+            alpha: 0.95,
+            rect: [0.35, -0.2, 1.05, 0.95],
+            drift: sway(0.1, 0.07, light(21.), 1.6),
+            breathe: sway(0.08, 0.08, light(16.), 2.7),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 1.0,
+                core: 1.6,
+            },
+            inner: 0xf3d28e,
+            outer: 0xc98a62,
+            alpha: 0.9,
+            rect: [0.55, -0.05, 0.65, 0.55],
+            drift: sway(0.09, 0.06, light(14.), 0.9),
+            breathe: sway(0.1, 0.1, light(11.), 1.9),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Ribbon {
+                curve: &DIAGONAL,
+                width: [0.16, 0.2],
+                core: 1.6,
+                fade: [1., 0.55],
+            },
+            inner: 0xf3d28e,
+            outer: 0xbb5f4d,
+            alpha: SHAFT,
+            rect: [0.1, -0.1, 1.3, 1.2],
+            drift: sway(0.12, 0.03, light(23.), 0.),
+            breathe: sway(0.04, 0.03, light(18.), 1.4),
+            taper: 0.08,
+            texels: SPRITE,
+        },
+    ],
+};
+
+static DREAM: Palette = Palette {
+    base: 0x253e32,
+    glass: smoked(0x16231e90, 0xf6e2da, 0x66),
+    motion: Motion::Drift,
+    finish: Finish::Screen(SCREEN),
+    forms: &[
+        Form {
+            shape: Shape::Glow {
+                power: 0.7,
+                core: 1.1,
+            },
+            inner: 0x5c8396,
+            outer: 0x45687d,
+            alpha: 0.95,
+            rect: [-0.3, -0.55, 2.1, 0.9],
+            drift: sway(0.08, 0.04, light(20.), 0.3),
+            breathe: sway(0.06, 0.08, light(15.), 1.2),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 0.65,
+                core: 1.1,
+            },
+            inner: 0xb8636a,
+            outer: 0xa55c5d,
+            alpha: 0.95,
+            rect: [-0.45, 0.05, 1.35, 0.7],
+            drift: sway(0.1, 0.05, light(18.), 2.1),
+            breathe: sway(0.08, 0.08, light(14.), 0.6),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 0.7,
+                core: 1.1,
+            },
+            inner: 0xd5785c,
+            outer: 0xbb604d,
+            alpha: 0.95,
+            rect: [0.55, 0.1, 1.25, 0.7],
+            drift: sway(0.1, 0.05, light(22.), 1.4),
+            breathe: sway(0.08, 0.08, light(16.), 2.4),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 0.8,
+                core: 1.2,
+            },
+            inner: 0x2f7a5a,
+            outer: 0x2b5e48,
+            alpha: 0.9,
+            rect: [-0.2, 0.62, 1.9, 0.6],
+            drift: sway(0.09, 0.03, light(19.), 0.8),
+            breathe: sway(0.06, 0.06, light(15.), 1.7),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Glow {
+                power: 1.2,
+                core: 1.8,
+            },
+            inner: 0xf0d6cc,
+            outer: 0xd79f98,
+            alpha: 0.85,
+            rect: [0.56, 0.3, 0.28, 0.36],
+            drift: sway(0.05, 0.03, light(13.), 2.9),
+            breathe: sway(0.1, 0.1, light(10.), 0.4),
+            taper: 0.06,
+            texels: SPRITE,
+        },
+        Form {
+            shape: Shape::Ribbon {
+                curve: &DIAGONAL,
+                width: [0.14, 0.18],
+                core: 1.6,
+                fade: [1., 0.55],
+            },
+            inner: 0xf0d6cc,
+            outer: 0xbb604d,
+            alpha: SHAFT,
+            rect: [0.1, -0.1, 1.3, 1.2],
+            drift: sway(0.12, 0.03, light(23.), 0.),
+            breathe: sway(0.04, 0.03, light(18.), 1.4),
+            taper: 0.08,
+            texels: SPRITE,
+        },
+    ],
+};
+
 impl Look {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Apricot,
         Self::Vermilion,
         Self::Strata,
@@ -731,6 +996,10 @@ impl Look {
         Self::Original,
         Self::Lavender,
         Self::Tide,
+        Self::Gradient,
+        Self::Night,
+        Self::Dream,
+        Self::Sail,
     ];
 
     pub fn requested(args: impl IntoIterator<Item = OsString>) -> Option<Self> {
@@ -763,6 +1032,10 @@ impl Look {
             Self::Original => "original",
             Self::Lavender => "lavender",
             Self::Tide => "tide",
+            Self::Gradient => "gradient",
+            Self::Night => "night",
+            Self::Dream => "dream",
+            Self::Sail => "sail",
         }
     }
 
@@ -776,6 +1049,10 @@ impl Look {
             Self::Original => "Clear Photo",
             Self::Lavender => "Lavender Photo",
             Self::Tide => "Blue Photo",
+            Self::Gradient => "Grain Gradient",
+            Self::Night => "Night Screen",
+            Self::Dream => "Dream Screen",
+            Self::Sail => "Dreamscape",
         }
     }
 
@@ -789,6 +1066,10 @@ impl Look {
             Self::Original => "The SAM photo behind clear glass",
             Self::Lavender => "The SAM photo with a lavender centre",
             Self::Tide => "The SAM photo with a blue centre",
+            Self::Gradient => "Still peach light on grainy navy",
+            Self::Night => "Moving light behind a dot screen",
+            Self::Dream => "Dreamscape colours behind a dot screen",
+            Self::Sail => "Still sail on a grainy sunset sea",
         }
     }
 
@@ -802,6 +1083,10 @@ impl Look {
             Self::Original => [0xd9dde6, 0x6f87ab],
             Self::Lavender => [0xb9a7d6, 0x6f87ab],
             Self::Tide => [0x8fb4e0, 0x4a6a9c],
+            Self::Gradient => [0xf4a46c, 0x14243a],
+            Self::Night => [0xf3d28e, 0x102f2e],
+            Self::Dream => [0xbb604d, 0x45687d],
+            Self::Sail => [0xa55c5d, 0x253e32],
         }
     }
 
@@ -815,6 +1100,10 @@ impl Look {
             "f" | "original" => Some(Self::Original),
             "g" | "lavender" => Some(Self::Lavender),
             "h" | "tide" | "blue" => Some(Self::Tide),
+            "i" | "gradient" => Some(Self::Gradient),
+            "j" | "night" => Some(Self::Night),
+            "k" | "dream" => Some(Self::Dream),
+            "l" | "sail" | "dreamscape" => Some(Self::Sail),
             _ => None,
         }
     }
@@ -829,13 +1118,17 @@ impl Look {
             Self::Original => &ORIGINAL,
             Self::Lavender => &LAVENDER,
             Self::Tide => &TIDE,
+            Self::Gradient => &GRADIENT,
+            Self::Night => &NIGHT,
+            Self::Dream => &DREAM,
+            Self::Sail => &SAIL,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Look;
+    use super::{Finish, Look, Motion, Screen};
     use std::ffi::OsString;
 
     fn args(list: &[&str]) -> Vec<OsString> {
@@ -858,6 +1151,44 @@ mod tests {
             Look::requested(args(&["sam", "--look", "h"])),
             Some(Look::Tide)
         );
+        assert_eq!(
+            Look::requested(args(&["sam", "--look=night"])),
+            Some(Look::Night)
+        );
+    }
+
+    #[test]
+    fn wallpapers_hold_still_and_screens_drift_behind_dots() {
+        for look in Look::ALL {
+            let palette = look.palette();
+            let still = palette.forms.iter().all(|form| {
+                [form.drift, form.breathe]
+                    .iter()
+                    .all(|sway| sway.x == 0. && sway.y == 0.)
+            });
+            assert_eq!(palette.motion == Motion::Still, still, "{look:?}");
+        }
+        for look in [Look::Gradient, Look::Sail] {
+            assert_eq!(look.palette().motion, Motion::Still);
+            assert_eq!(look.palette().finish, Finish::Native);
+        }
+        for look in [Look::Night, Look::Dream] {
+            let palette = look.palette();
+            assert_eq!(palette.motion, Motion::Drift);
+            assert_eq!(
+                palette.finish,
+                Finish::Screen(Screen {
+                    dots: 161.,
+                    ink: 0.86,
+                    fade: 0.64
+                })
+            );
+        }
+        assert_eq!(Look::Night.palette().base, 0x102f2e);
+        for look in &Look::ALL[..8] {
+            assert_eq!(look.palette().motion, Motion::Drift);
+            assert_eq!(look.palette().finish, Finish::Grain);
+        }
     }
 
     #[test]
