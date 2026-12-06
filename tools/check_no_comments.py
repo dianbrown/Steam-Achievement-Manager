@@ -20,11 +20,13 @@ SUPPORTED_EXTENSIONS = {
     ".psm1",
     ".psd1",
     ".sh",
+    ".iss",
 }
 PS_COMMENT_PREFIXES = (" ", "\t", "\r", "\n", ";", "(", ")", "{", "}", "|", "&", ",", "=")
 SH_COMMENT_PREFIXES = (" ", "\t", "\r", "\n", ";", "&", "|", "(")
 SH_WORD_DELIMITERS = (" ", "\t", "\r", "\n", ";", "&", "|", "<", ">", "(", ")", "#")
 YAML_BLOCK_HEADER_RE = re.compile(r"^([|>])([+-]?\d?|\d[+-]?)[ \t]*(#.*)?$")
+INNO_SECTION_RE = re.compile(r"^\s*\[([A-Za-z]+)\]\s*$")
 YAML_KEY_VALUE_RE = re.compile(r"^(\s*)(?:-\s+)?([A-Za-z0-9_.-]+)\s*:(?:\s+(.*))?$")
 
 
@@ -844,6 +846,74 @@ def scan_gitignore(text: str, path: str) -> list[Finding]:
     return findings
 
 
+def scan_inno_directive(line: str, path: str, line_no: int) -> list[Finding]:
+    quote = None
+    for col, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif line.startswith("//", col) or line.startswith("/*", col):
+            return [Finding(path=path, line=line_no, col=col + 1, kind=line[col : col + 2])]
+    return []
+
+
+def scan_inno_code(line: str, path: str, line_no: int, depth: str | None) -> tuple[list[Finding], str | None]:
+    findings: list[Finding] = []
+    col = 0
+    in_string = False
+    while col < len(line):
+        if depth is not None:
+            closing = line.find(depth, col)
+            if closing < 0:
+                return findings, depth
+            col = closing + len(depth)
+            depth = None
+            continue
+        if in_string:
+            in_string = line[col] != "'"
+            col += 1
+            continue
+        if line[col] == "'":
+            in_string = True
+        elif line.startswith("//", col):
+            findings.append(Finding(path=path, line=line_no, col=col + 1, kind="//"))
+            return findings, None
+        elif line.startswith("(*", col):
+            findings.append(Finding(path=path, line=line_no, col=col + 1, kind="(*"))
+            depth = "*)"
+        elif line[col] == "{" and not line.startswith("{#", col):
+            findings.append(Finding(path=path, line=line_no, col=col + 1, kind="{"))
+            depth = "}"
+        col += 1
+    return findings, depth
+
+
+def scan_inno(text: str, path: str) -> list[Finding]:
+    text = strip_bom(text)
+    findings: list[Finding] = []
+    section = ""
+    depth = None
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        offset = len(line) - len(stripped) + 1
+        if depth is None:
+            header = INNO_SECTION_RE.match(line)
+            if header:
+                section = header.group(1).lower()
+                continue
+            if stripped.startswith("#"):
+                findings.extend(scan_inno_directive(line, path, line_no))
+                continue
+        if section == "code":
+            code_findings, depth = scan_inno_code(line, path, line_no, depth)
+            findings.extend(code_findings)
+        elif stripped.startswith(";") or stripped.startswith("//"):
+            findings.append(Finding(path=path, line=line_no, col=offset, kind=";" if stripped.startswith(";") else "//"))
+    return findings
+
+
 def scan_file(path: Path) -> list[Finding]:
     if path.name in SKIP_FILES:
         return []
@@ -868,6 +938,8 @@ def scan_file(path: Path) -> list[Finding]:
         return scan_powershell(text, display)
     if ext == ".sh":
         return scan_shell(text, display)
+    if ext == ".iss":
+        return scan_inno(text, display)
     return []
 
 
@@ -1103,6 +1175,47 @@ def run_self_test() -> int:
         (1, "#"),
         (4, "#"),
     ]
+
+    inno_clean = "\n".join(
+        [
+            "\ufeff#if Ver < EncodeVer(7, 1, 1)",
+            '  #error "Inno // 7 /* needed"',
+            "#endif",
+            "[Setup]",
+            "AppId={{37003A77-E45C-43A7-B53B-91A2048FA46B}",
+            "DefaultDirName={autopf}\\{#AppName}",
+            'Source: "x;y.txt"; DestDir: "{app}"',
+            "[Code]",
+            "function Name: String;",
+            "begin",
+            "  Result := '{not a comment} // (* nor this *)' + '{#AppName}';",
+            "end;",
+        ]
+    )
+    assert scan_inno(inno_clean, "clean.iss") == [], f"clean Inno triggered false positive: {scan_inno(inno_clean, 'clean.iss')}"
+    inno_dirty = "\n".join(
+        [
+            "\ufeff; leading comment",
+            "#define A 1 // directive comment",
+            "[Setup]",
+            "  // slash comment",
+            "AppName=SAL",
+            "[Code]",
+            "procedure A; // trailing",
+            "begin { brace",
+            "  still } Exit; (* star",
+            "  *) Exit;",
+            "end;",
+        ]
+    )
+    assert [(f.line, f.kind) for f in scan_inno(inno_dirty, "dirty.iss")] == [
+        (1, ";"),
+        (2, "//"),
+        (4, "//"),
+        (7, "//"),
+        (8, "{"),
+        (9, "(*"),
+    ], f"unexpected Inno findings: {scan_inno(inno_dirty, 'dirty.iss')}"
 
     assert [(f.line, f.kind) for f in scan_gitignore("\ufeff# bom ignore\n", ".gitignore")] == [
         (1, "#")

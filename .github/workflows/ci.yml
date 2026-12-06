@@ -58,18 +58,33 @@ jobs:
         run: cargo test --locked --workspace --all-targets
 
       - name: Build release binary
-        run: cargo build --locked --release --bin sam
+        run: cargo build --locked --release --bin sal
 
-      - name: Package and verify sam.exe
+      - name: Install Inno Setup
+        run: |
+          $compiler = ./tools/install_inno_setup.ps1 -Destination "$env:RUNNER_TEMP/inno-setup"
+          "ISCC=$compiler" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Package sal.exe and installer
         run: |
           python tools/package_release.py --self-test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./tools/check_runtime.ps1 target/release/sam.exe
-          python tools/package_release.py --source target/release/sam.exe --out dist
+          ./tools/check_runtime.ps1 target/release/sal.exe
+          python tools/package_release.py --source target/release/sal.exe --out dist
 
-      - name: Upload sam.exe artifact
+      - name: Test installer
+        run: ./tools/test_installer.ps1 -Installer dist/SAL-Setup-x64.exe -Executable dist/sal.exe -InstallRoot "$env:RUNNER_TEMP/sal-install-test" -DesktopShortcut
+
+      - name: Upload sal.exe artifact
         uses: actions/upload-artifact@v4
         with:
-          name: sam-windows-exe
-          path: dist/sam.exe
+          name: sal-windows-exe
+          path: dist/sal.exe
+          if-no-files-found: error
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sal-windows-installer
+          path: dist/SAL-Setup-x64.exe
           if-no-files-found: error
