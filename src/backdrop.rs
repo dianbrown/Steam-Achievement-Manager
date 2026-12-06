@@ -375,11 +375,7 @@ impl Render for Backdrop {
                 .absolute()
                 .size_full(),
             )
-            .child(
-                self.content
-                    .clone()
-                    .cached(StyleRefinement::default().size_full()),
-            )
+            .child(self.content.clone())
     }
 }
 

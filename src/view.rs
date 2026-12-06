@@ -171,7 +171,7 @@ impl Manager {
                 .child(self.settings_button(cx))
                 .child(div().w(px(2.))),
         };
-        bar.children(window_controls(window))
+        bar.child(row().h_full().flex_none().children(window_controls(window)))
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
