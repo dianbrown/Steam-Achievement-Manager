@@ -29,6 +29,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo build --locked --release --bin sal
+$env:ISCC = ./tools/install_inno_setup.ps1
 python tools/package_release.py --self-test
 python tools/package_release.py --out dist
 ```
