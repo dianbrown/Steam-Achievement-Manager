@@ -8,7 +8,6 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 const GLINT: u32 = 128;
 const FRAME: Duration = Duration::from_millis(66);
-const IDLE: Duration = Duration::from_millis(250);
 const BANDS: usize = 8;
 const BAND: f32 = 1.75;
 const BLEED: u32 = 1;
@@ -264,13 +263,88 @@ fn physical_size(window: &Window) -> Size<u32> {
         .map(|v| (f32::from(v) * window.scale_factor()).round().max(1.) as u32)
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Rendering,
+    Waiting,
+}
+
+#[derive(Default)]
+struct Schedule {
+    phase: Phase,
+    presented: Option<FrameKey>,
+}
+
+#[derive(Clone, Copy)]
+struct Demand {
+    size: Size<u32>,
+    visible: bool,
+    animate: bool,
+}
+
+impl Demand {
+    fn from_window(window: &Window) -> Self {
+        let visible = window.is_visible();
+        Self {
+            size: physical_size(window),
+            visible,
+            animate: visible
+                && window.is_window_active()
+                && in_foreground()
+                && animations_enabled(),
+        }
+    }
+}
+
+impl Schedule {
+    fn begin(&mut self, demand: Demand, tick: bool) -> Option<FrameKey> {
+        if tick && self.phase == Phase::Waiting {
+            self.phase = Phase::Idle;
+        }
+        if self.phase != Phase::Idle || !demand.visible {
+            return None;
+        }
+        let mut clock = 0.;
+        if let Some(last) = self.presented {
+            clock = last.clock;
+            if tick && demand.animate {
+                clock += FRAME.as_secs_f32();
+            } else if last.size == demand.size {
+                return None;
+            }
+        }
+        self.phase = Phase::Rendering;
+        Some(FrameKey {
+            size: demand.size,
+            clock,
+        })
+    }
+
+    fn complete(&mut self, key: FrameKey) {
+        self.presented = Some(key);
+        self.phase = Phase::Idle;
+    }
+
+    fn wait(&mut self, demand: Demand) -> bool {
+        if self.phase == Phase::Idle
+            && demand.visible
+            && (demand.animate || self.presented.is_some_and(|last| last.size != demand.size))
+        {
+            self.phase = Phase::Waiting;
+            return true;
+        }
+        false
+    }
+}
+
 pub struct Backdrop {
     field: Field,
     panes: Panes,
-    shown: Option<(FrameKey, Sprite)>,
-    pending: bool,
+    shown: Option<Sprite>,
+    schedule: Schedule,
     content: AnyView,
-    desired: FrameKey,
 }
 
 impl Backdrop {
@@ -281,71 +355,59 @@ impl Backdrop {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe_window_bounds(window, |this, window, cx| {
-            this.desired.size = physical_size(window);
-            this.request_frame(cx);
-        })
-        .detach();
-        if animations_enabled() {
-            cx.spawn_in(window, async move |this, cx| {
-                let mut wait = FRAME;
-                loop {
-                    cx.background_executor().timer(wait).await;
-                    let Ok(moving) = this.update(cx, |this, cx| {
-                        let moving = in_foreground();
-                        if moving {
-                            this.desired.clock += FRAME.as_secs_f32();
-                            this.request_frame(cx);
-                        }
-                        moving
-                    }) else {
-                        break;
-                    };
-                    wait = if moving { FRAME } else { IDLE };
-                }
-            })
+        cx.observe_window_bounds(window, |this, window, cx| this.drive(window, cx, false))
             .detach();
-        }
+        cx.observe_window_activation(window, |this, window, cx| this.drive(window, cx, false))
+            .detach();
+        cx.observe_window_visibility(window, |this, _, window, cx| this.drive(window, cx, false))
+            .detach();
         let mut backdrop = Self {
             field,
             panes,
             shown: None,
-            pending: false,
+            schedule: Schedule::default(),
             content: content.into(),
-            desired: FrameKey {
-                size: physical_size(window),
-                clock: 0.,
-            },
         };
-        backdrop.request_frame(cx);
+        backdrop.drive(window, cx, false);
         backdrop
     }
 
-    fn request_frame(&mut self, cx: &mut Context<Self>) {
-        let key = self.desired;
-        if self.pending || self.shown.as_ref().is_some_and(|(last, _)| *last == key) {
-            return;
-        }
-        self.pending = true;
-        let frame = cx.background_spawn(async move {
-            let pixels = bordered_bgra(key.size.width, key.size.height, key.clock);
-            Sprite(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
-        });
-        cx.spawn(async move |this, cx| {
-            let image = frame.await;
-            this.update(cx, |this, cx| {
-                this.pending = false;
-                if key.size == this.desired.size {
-                    if let Some((_, old)) = this.shown.replace((key, image)) {
-                        cx.drop_image(old.0, None);
+    fn drive(&mut self, window: &mut Window, cx: &mut Context<Self>, tick: bool) {
+        let demand = Demand::from_window(window);
+        if let Some(key) = self.schedule.begin(demand, tick) {
+            let frame = cx.background_spawn(async move {
+                let pixels = bordered_bgra(key.size.width, key.size.height, key.clock);
+                Sprite(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let image = frame.await;
+                this.update_in(cx, |this, window, cx| {
+                    this.schedule.complete(key);
+                    if let Some(old) = this.shown.replace(image) {
+                        cx.drop_image(old.0, Some(window));
                     }
                     cx.notify();
-                }
-                this.request_frame(cx);
+                    this.schedule_tick(Demand::from_window(window), window, cx);
+                })
+                .ok();
             })
-            .ok();
-        })
-        .detach();
+            .detach();
+        } else {
+            self.schedule_tick(demand, window, cx);
+        }
+    }
+
+    fn schedule_tick(&mut self, demand: Demand, window: &Window, cx: &mut Context<Self>) {
+        if self.schedule.wait(demand) {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(FRAME).await;
+                this.update_in(cx, |this, window, cx| {
+                    this.drive(window, cx, true);
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 }
 
@@ -353,7 +415,7 @@ impl Render for Backdrop {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let field = self.field.clone();
         let panes = self.panes.clone();
-        let image = self.shown.as_ref().map(|(_, image)| image.clone());
+        let image = self.shown.clone();
         div()
             .relative()
             .size_full()
@@ -374,11 +436,12 @@ impl Render for Backdrop {
 fn in_foreground() -> bool {
     use windows_sys::Win32::{
         System::Threading::GetCurrentProcessId,
-        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsIconic},
     };
     let mut owner = 0u32;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut owner) };
-    owner == unsafe { GetCurrentProcessId() }
+    let foreground = unsafe { GetForegroundWindow() };
+    unsafe { GetWindowThreadProcessId(foreground, &mut owner) };
+    owner == unsafe { GetCurrentProcessId() } && unsafe { IsIconic(foreground) == 0 }
 }
 
 fn animations_enabled() -> bool {
@@ -424,7 +487,72 @@ fn glint(color: u32, strength: f32) -> RgbaImage {
 #[cfg(test)]
 mod tests {
     use super::{BAND, BANDS, BLEED, Field, bordered, footprint, squeezed};
+    use super::{Demand, FRAME, Schedule};
     use gpui::{Bounds, Pixels, Size, point, px, size};
+
+    fn demand(width: u32, animate: bool) -> Demand {
+        Demand {
+            size: size(width, 720),
+            visible: true,
+            animate,
+        }
+    }
+
+    #[test]
+    fn slow_render_has_no_queued_animation_ticks() {
+        let mut schedule = Schedule::default();
+        let active = demand(1280, true);
+        let first = schedule.begin(active, false).unwrap();
+        for _ in 0..5 {
+            assert!(schedule.begin(active, true).is_none());
+            assert!(!schedule.wait(active));
+        }
+        schedule.complete(first);
+        assert!(schedule.wait(active));
+        assert!(schedule.begin(active, false).is_none());
+        assert!(!schedule.wait(active));
+        assert_eq!(
+            schedule.begin(active, true).unwrap().clock,
+            FRAME.as_secs_f32()
+        );
+    }
+
+    #[test]
+    fn resize_presents_first_result_and_coalesces_intermediate_sizes() {
+        let mut schedule = Schedule::default();
+        let first = schedule.begin(demand(1000, false), false).unwrap();
+        assert!(schedule.begin(demand(1100, false), false).is_none());
+        schedule.complete(first);
+        assert_eq!(schedule.presented.unwrap().size, first.size);
+        assert!(schedule.wait(demand(1200, false)));
+        assert!(schedule.begin(demand(1300, false), false).is_none());
+        let latest = schedule.begin(demand(1400, false), true).unwrap();
+        assert_eq!(latest.size, size(1400, 720));
+        assert_eq!(latest.clock, first.clock);
+        schedule.complete(latest);
+        assert!(!schedule.wait(demand(1400, false)));
+    }
+
+    #[test]
+    fn static_visible_window_gets_one_frame_and_hidden_window_sleeps() {
+        let mut schedule = Schedule::default();
+        let inactive = demand(1280, false);
+        let hidden = Demand {
+            visible: false,
+            ..inactive
+        };
+        assert!(schedule.begin(hidden, false).is_none());
+        assert!(!schedule.wait(hidden));
+        let first = schedule.begin(inactive, false).unwrap();
+        schedule.complete(first);
+        assert!(!schedule.wait(inactive));
+        assert!(schedule.begin(inactive, true).is_none());
+        assert!(schedule.wait(demand(1280, true)));
+        assert!(schedule.begin(hidden, true).is_none());
+        assert!(!schedule.wait(hidden));
+        assert!(schedule.wait(demand(1280, true)));
+    }
+
     fn snap(logical: f32, scale: f32) -> f32 {
         let device = logical * scale;
         (device.abs() - 0.5).ceil().copysign(device)
